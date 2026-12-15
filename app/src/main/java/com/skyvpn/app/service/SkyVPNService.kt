@@ -519,8 +519,12 @@ class SkyVPNService : VpnService() {
     }
 
     private fun publishState(state: ConnectionState) {
+        val statusChanged = _connectionState.value.status != state.status
         _connectionState.value = state
         connectionStateRepository.update(state)
+        if (statusChanged) {
+            SkyTileService.requestUpdate(this)
+        }
     }
 
     private data class ConnectionHealth(
