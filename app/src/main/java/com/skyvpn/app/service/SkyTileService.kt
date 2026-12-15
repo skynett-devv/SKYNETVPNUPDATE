@@ -91,7 +91,7 @@ class SkyTileService : TileService() {
         /** Maps a connection state to (tile state, subtitle text) for the QS panel. */
         fun uiState(state: ConnectionState): Pair<Int, String> = when (state.status) {
             ConnectionStatus.CONNECTED -> Tile.STATE_ACTIVE to
-                state.activeConfig?.name?.takeIf { it.isNotBlank() } ?: "Terhubung"
+                (state.activeConfig?.name?.takeIf { it.isNotBlank() } ?: "Terhubung")
             ConnectionStatus.CONNECTING -> Tile.STATE_ACTIVE to "Menyambung…"
             ConnectionStatus.RECONNECTING -> Tile.STATE_ACTIVE to "Menyambung ulang…"
             ConnectionStatus.DISCONNECTING -> Tile.STATE_INACTIVE to "Memutus…"
