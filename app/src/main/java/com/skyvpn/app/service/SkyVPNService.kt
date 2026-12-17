@@ -11,6 +11,7 @@ import android.os.ParcelFileDescriptor
 import android.os.PowerManager
 import android.os.Process
 import com.skyvpn.app.SkyVPNApp
+import com.skyvpn.app.core.DnsttCoreManager
 import com.skyvpn.app.core.OneRing
 import com.skyvpn.app.core.TUNManager
 import com.skyvpn.app.core.XrayCoreManager
@@ -83,6 +84,7 @@ class SkyVPNService : VpnService() {
     override fun onCreate() {
         super.onCreate()
         XrayCoreManager.initialize(this)
+        DnsttCoreManager.initialize(this)
         TUNManager.initialize(this)
         reconnectManager.bindService(this)
         Timber.i("VPN Service created")
@@ -221,8 +223,30 @@ class SkyVPNService : VpnService() {
             return
         }
 
-        val xrayConfig = XrayCoreManager.generateXrayConfig(config)
-        addLog(LogLevel.DEBUG, "Xray", "Config generated for ${config.address}:${config.port}")
+        var effectiveConfig = config
+        if (config.hasSlowDns) {
+            if (DnsttCoreManager.hasBinary()) {
+                val slowDnsStarted = DnsttCoreManager.start(
+                    nsDomain = config.slowdnsNs,
+                    pubKeyHex = config.slowdnsKey,
+                    dnsRemote = config.dnsRemote
+                )
+                if (slowDnsStarted) {
+                    effectiveConfig = config.copy(
+                        address = DnsttCoreManager.LOCAL_HOST,
+                        port = DnsttCoreManager.LOCAL_FORWARD_PORT
+                    )
+                    addLog(LogLevel.INFO, "SlowDNS", "SlowDNS tunnel active via ${config.slowdnsNs}; Xray outbound dials local dnstt-client")
+                } else {
+                    addLog(LogLevel.ERROR, "SlowDNS", "SlowDNS failed to start: ${DnsttCoreManager.getLastError()}; falling back to direct Xray")
+                }
+            } else {
+                addLog(LogLevel.WARN, "SlowDNS", "Config carries SlowDNS fields but dnstt-client binary is missing; falling back to direct Xray")
+            }
+        }
+
+        val xrayConfig = XrayCoreManager.generateXrayConfig(effectiveConfig)
+        addLog(LogLevel.DEBUG, "Xray", "Config generated for ${effectiveConfig.address}:${effectiveConfig.port}")
 
         val builder = Builder()
             .setSession("SkynetVPN")
@@ -275,7 +299,7 @@ class SkyVPNService : VpnService() {
             return
         }
 
-        val xrayStarted = XrayCoreManager.start(config, xrayConfig)
+        val xrayStarted = XrayCoreManager.start(effectiveConfig, xrayConfig)
         if (!xrayStarted) {
             val errorMessage = XrayCoreManager.getLastError() ?: "Failed to start Xray core"
             publishState(_connectionState.value.copy(
@@ -562,6 +586,7 @@ class SkyVPNService : VpnService() {
         try {
             TUNManager.stop()
             XrayCoreManager.stop()
+            DnsttCoreManager.stop()
             runCatching {
                 vpnInterface?.close()
             }.onFailure {
@@ -584,7 +609,8 @@ class SkyVPNService : VpnService() {
         return status != ConnectionStatus.DISCONNECTED ||
             vpnInterface != null ||
             TUNManager.isTunActive() ||
-            XrayCoreManager.isRunning.value
+            XrayCoreManager.isRunning.value ||
+            DnsttCoreManager.isRunning.value
     }
 
     private fun VPNConfig.validationError(): String? {

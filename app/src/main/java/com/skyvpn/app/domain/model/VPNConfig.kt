@@ -46,6 +46,8 @@ data class VPNConfig(
     val expireDate: Long = 0,
     val watermark: String = "",
     val dnsRemote: String = "8.8.8.8",
+    val slowdnsNs: String = "",
+    val slowdnsKey: String = "",
     val isPinned: Boolean = false,
     val source: VPNConfigSource = VPNConfigSource.MANUAL,
     val freeAccountId: String = "",
@@ -54,6 +56,9 @@ data class VPNConfig(
 ) {
     val isFreeAccount: Boolean
         get() = source == VPNConfigSource.FREE
+
+    val hasSlowDns: Boolean
+        get() = slowdnsNs.isNotBlank() && slowdnsKey.isNotBlank()
 }
 
 data class ServerInfo(

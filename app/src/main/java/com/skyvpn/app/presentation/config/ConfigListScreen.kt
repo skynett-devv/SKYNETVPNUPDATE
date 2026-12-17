@@ -837,6 +837,8 @@ private fun ManualConfigDialog(
     var shortId by remember { mutableStateOf("") }
     var fingerprint by remember { mutableStateOf("chrome") }
     var spiderX by remember { mutableStateOf("/") }
+    var slowdnsNs by remember { mutableStateOf("") }
+    var slowdnsKey by remember { mutableStateOf("") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1044,6 +1046,22 @@ private fun ManualConfigDialog(
                         label = { Text("SNI / OneRing (onering:origin:cover)") }
                     )
 
+                    Text("SlowDNS (opsional)", style = MaterialTheme.typography.labelMedium)
+                    OutlinedTextField(
+                        value = slowdnsNs,
+                        onValueChange = { slowdnsNs = it.trim() },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("SlowDNS NS Domain") }
+                    )
+                    OutlinedTextField(
+                        value = slowdnsKey,
+                        onValueChange = { slowdnsKey = it.trim() },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("SlowDNS Pubkey (64 hex)") }
+                    )
+
                     if (security == SecurityType.REALITY) {
                         OutlinedTextField(
                             value = publicKey,
@@ -1102,7 +1120,9 @@ private fun ManualConfigDialog(
                             publicKey = publicKey.trim(),
                             shortId = shortId.trim(),
                             fingerprint = fingerprint.trim(),
-                            spiderX = spiderX.trim()
+                            spiderX = spiderX.trim(),
+                            slowdnsNs = slowdnsNs.trim(),
+                            slowdnsKey = slowdnsKey.trim()
                         )
                     )
                 },
@@ -1173,6 +1193,8 @@ private fun EditConfigDialog(
     var host by remember(config.id) { mutableStateOf(config.host) }
     var path by remember(config.id) { mutableStateOf(config.path) }
     var sni by remember(config.id) { mutableStateOf(config.sni) }
+    var slowdnsNs by remember(config.id) { mutableStateOf(config.slowdnsNs) }
+    var slowdnsKey by remember(config.id) { mutableStateOf(config.slowdnsKey) }
     var isLocked by remember(config.id) { mutableStateOf(config.isLocked) }
 
     AlertDialog(
@@ -1236,6 +1258,20 @@ private fun EditConfigDialog(
                     singleLine = true,
                     label = { Text("SNI / OneRing (onering:origin:cover)") }
                 )
+                OutlinedTextField(
+                    value = slowdnsNs,
+                    onValueChange = { slowdnsNs = it.trim() },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    label = { Text("SlowDNS NS Domain (opsional)") }
+                )
+                OutlinedTextField(
+                    value = slowdnsKey,
+                    onValueChange = { slowdnsKey = it.trim() },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    label = { Text("SlowDNS Pubkey 64 hex (opsional)") }
+                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1269,6 +1305,8 @@ private fun EditConfigDialog(
                             host = host.trim(),
                             path = path.trim(),
                             sni = sni.trim(),
+                            slowdnsNs = slowdnsNs.trim(),
+                            slowdnsKey = slowdnsKey.trim(),
                             isLocked = isLocked
                         )
                     )

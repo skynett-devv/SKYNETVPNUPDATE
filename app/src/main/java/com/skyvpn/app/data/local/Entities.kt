@@ -35,6 +35,8 @@ data class VPNConfigEntity(
     val expireDate: Long = 0,
     val watermark: String = "",
     val dnsRemote: String = "8.8.8.8",
+    val slowdnsNs: String = "",
+    val slowdnsKey: String = "",
     val isPinned: Boolean = false,
     val source: String = "MANUAL",
     val freeAccountId: String = "",

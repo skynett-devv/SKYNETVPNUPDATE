@@ -74,6 +74,8 @@ object ConfigParser {
         val path = obj?.jsonString("path") ?: extractJsonString(json, "path")
         val tls = obj?.jsonString("tls") ?: extractJsonString(json, "tls", "")
         val sni = obj?.jsonString("sni") ?: extractJsonString(json, "sni")
+        val slowdns = obj?.jsonString("slowdns") ?: extractJsonString(json, "slowdns")
+        val slowdnskey = obj?.jsonString("slowdnskey") ?: extractJsonString(json, "slowdnskey")
 
         return VPNConfig(
             name = ps.ifEmpty { add },
@@ -87,6 +89,8 @@ object ConfigParser {
             path = path,
             sni = sni,
             security = if (tls == "tls") SecurityType.TLS else SecurityType.NONE,
+            slowdnsNs = slowdns,
+            slowdnsKey = slowdnskey,
             rawConfig = raw
         )
     }
@@ -118,6 +122,8 @@ object ConfigParser {
             shortId = params["sid"] ?: "",
             fingerprint = params["fp"] ?: "",
             spiderX = params["spx"] ?: "",
+            slowdnsNs = params["slowdns"] ?: "",
+            slowdnsKey = params["slowdnskey"] ?: "",
             serverName = params["sni"] ?: "",
             rawConfig = raw
         )

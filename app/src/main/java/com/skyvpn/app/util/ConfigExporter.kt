@@ -55,6 +55,12 @@ object ConfigExporter {
             append("\"path\":\"${jsonEscape(config.path)}\",")
             append("\"tls\":\"${if (config.security == com.skyvpn.app.domain.model.SecurityType.TLS) "tls" else ""}\",")
             append("\"sni\":\"${jsonEscape(config.sni)}\"")
+            if (config.slowdnsNs.isNotBlank()) {
+                append(",\"slowdns\":\"${jsonEscape(config.slowdnsNs)}\"")
+            }
+            if (config.slowdnsKey.isNotBlank()) {
+                append(",\"slowdnskey\":\"${jsonEscape(config.slowdnsKey)}\"")
+            }
             append("}")
         }
         return "vmess://${Base64.encode(json.toByteArray())}"
@@ -72,6 +78,8 @@ object ConfigExporter {
         if (config.shortId.isNotEmpty()) params.add("sid=${config.shortId}")
         if (config.fingerprint.isNotEmpty()) params.add("fp=${config.fingerprint}")
         if (config.spiderX.isNotEmpty()) params.add("spx=${config.spiderX}")
+        if (config.slowdnsNs.isNotBlank()) params.add("slowdns=${Uri.encode(config.slowdnsNs)}")
+        if (config.slowdnsKey.isNotBlank()) params.add("slowdnskey=${Uri.encode(config.slowdnsKey)}")
 
         return "vless://${config.uuid}@${config.address}:${config.port}?${params.joinToString("&")}#${Uri.encode(config.name)}"
     }

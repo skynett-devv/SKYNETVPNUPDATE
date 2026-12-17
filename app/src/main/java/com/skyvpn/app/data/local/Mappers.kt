@@ -19,7 +19,8 @@ fun VPNConfig.toEntity(): VPNConfigEntity = VPNConfigEntity(
     method = method, rawConfig = rawConfig, isLocked = isLocked,
     lockPassword = lockPassword, isExpired = isExpired,
     expireDate = expireDate, watermark = watermark,
-    dnsRemote = dnsRemote, isPinned = isPinned,
+    dnsRemote = dnsRemote, slowdnsNs = slowdnsNs, slowdnsKey = slowdnsKey,
+    isPinned = isPinned,
     source = source.name, freeAccountId = freeAccountId,
     createdAt = createdAt, updatedAt = updatedAt
 )
@@ -38,7 +39,8 @@ fun VPNConfigEntity.toDomain(): VPNConfig = VPNConfig(
     method = method, rawConfig = rawConfig, isLocked = isLocked,
     lockPassword = lockPassword, isExpired = isExpired,
     expireDate = expireDate, watermark = watermark,
-    dnsRemote = dnsRemote, isPinned = isPinned,
+    dnsRemote = dnsRemote, slowdnsNs = slowdnsNs, slowdnsKey = slowdnsKey,
+    isPinned = isPinned,
     source = runCatching { VPNConfigSource.valueOf(source) }.getOrDefault(VPNConfigSource.MANUAL),
     freeAccountId = freeAccountId,
     createdAt = createdAt, updatedAt = updatedAt
