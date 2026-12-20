@@ -45,8 +45,8 @@ object FreeAccountUpdater {
             routes += localXrayProxy()
         } else if (SshCoreManager.isRunning.value) {
             routes += Proxy(
-                Proxy.Type.HTTP,
-                InetSocketAddress(SshCoreManager.LOCAL_SOCKS_HOST, SshCoreManager.LOCAL_HTTP_PORT)
+                Proxy.Type.SOCKS,
+                InetSocketAddress(SshCoreManager.LOCAL_SOCKS_HOST, SshCoreManager.LOCAL_SOCKS_PORT)
             )
         }
         routes += null

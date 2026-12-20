@@ -77,6 +77,7 @@ import androidx.compose.ui.unit.dp
 import com.skyvpn.app.domain.model.SecurityType
 import com.skyvpn.app.domain.model.TransportType
 import com.skyvpn.app.domain.model.VPNConfig
+import com.skyvpn.app.domain.model.VPNConfigSource
 import com.skyvpn.app.domain.model.VPNProtocol
 import com.skyvpn.app.util.ClipboardUtils
 import com.skyvpn.app.util.ConfigParser
@@ -405,7 +406,8 @@ fun ConfigListScreen(
     }
 
     if (showManualDialog) {
-        ManualConfigDialog(
+        ConfigFormDialog(
+            initial = null,
             onDismiss = { showManualDialog = false },
             onSave = { config ->
                 viewModel.addManualConfig(config)
@@ -415,8 +417,8 @@ fun ConfigListScreen(
     }
 
     editingConfig?.let { config ->
-        EditConfigDialog(
-            config = config,
+        ConfigFormDialog(
+            initial = config,
             onDismiss = { editingConfig = null },
             onSave = { updated ->
                 viewModel.updateConfig(updated)
@@ -814,36 +816,51 @@ private fun createQrBitmap(text: String): Bitmap? {
 }
 
 @Composable
-private fun ManualConfigDialog(
+private fun ConfigFormDialog(
+    initial: VPNConfig?,
     onDismiss: () -> Unit,
     onSave: (VPNConfig) -> Unit
 ) {
-    var protocol by remember { mutableStateOf(VPNProtocol.VLESS) }
-    var name by remember { mutableStateOf("") }
-    var address by remember { mutableStateOf("") }
-    var port by remember { mutableStateOf("443") }
-    var uuid by remember { mutableStateOf("") }
-    var alterId by remember { mutableStateOf("0") }
-    var flow by remember { mutableStateOf("") }
-    var username by remember { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
-    var method by remember { mutableStateOf("aes-256-gcm") }
-    var transportType by remember { mutableStateOf(TransportType.TCP) }
-    var security by remember { mutableStateOf(SecurityType.TLS) }
-    var host by remember { mutableStateOf("") }
-    var path by remember { mutableStateOf("") }
-    var sni by remember { mutableStateOf("") }
-    var publicKey by remember { mutableStateOf("") }
-    var shortId by remember { mutableStateOf("") }
-    var fingerprint by remember { mutableStateOf("chrome") }
-    var spiderX by remember { mutableStateOf("/") }
-    var slowdnsNs by remember { mutableStateOf("") }
-    var slowdnsKey by remember { mutableStateOf("") }
-    var payload by remember { mutableStateOf("") }
+    var protocol by remember(initial?.id) { mutableStateOf(initial?.protocol ?: VPNProtocol.VLESS) }
+    var name by remember(initial?.id) { mutableStateOf(initial?.name.orEmpty()) }
+    var address by remember(initial?.id) { mutableStateOf(initial?.address.orEmpty()) }
+    var port by remember(initial?.id) { mutableStateOf(initial?.port?.toString() ?: "443") }
+    var uuid by remember(initial?.id) { mutableStateOf(initial?.uuid.orEmpty()) }
+    var alterId by remember(initial?.id) { mutableStateOf((initial?.alterId ?: 0).toString()) }
+    var flow by remember(initial?.id) { mutableStateOf(initial?.flow.orEmpty()) }
+    var username by remember(initial?.id) { mutableStateOf(initial?.username.orEmpty()) }
+    var password by remember(initial?.id) { mutableStateOf(initial?.password.orEmpty()) }
+    var method by remember(initial?.id) { mutableStateOf(initial?.method?.ifBlank { "aes-256-gcm" } ?: "aes-256-gcm") }
+    var transportType by remember(initial?.id) { mutableStateOf(initial?.transportType ?: TransportType.TCP) }
+    var security by remember(initial?.id) { mutableStateOf(initial?.security ?: SecurityType.TLS) }
+    var host by remember(initial?.id) { mutableStateOf(initial?.host.orEmpty()) }
+    var path by remember(initial?.id) { mutableStateOf(initial?.path.orEmpty()) }
+    var sni by remember(initial?.id) { mutableStateOf(initial?.sni.orEmpty()) }
+    var publicKey by remember(initial?.id) { mutableStateOf(initial?.publicKey.orEmpty()) }
+    var shortId by remember(initial?.id) { mutableStateOf(initial?.shortId.orEmpty()) }
+    var fingerprint by remember(initial?.id) { mutableStateOf(initial?.fingerprint?.ifBlank { "chrome" } ?: "chrome") }
+    var spiderX by remember(initial?.id) { mutableStateOf(initial?.spiderX?.ifBlank { "/" } ?: "/") }
+    var slowdnsNs by remember(initial?.id) { mutableStateOf(initial?.slowdnsNs.orEmpty()) }
+    var slowdnsKey by remember(initial?.id) { mutableStateOf(initial?.slowdnsKey.orEmpty()) }
+    var payload by remember(initial?.id) { mutableStateOf(initial?.payload.orEmpty()) }
+    var usePayload by remember(initial?.id) { mutableStateOf(initial?.payload?.isNotBlank() == true) }
+    var useSlowDns by remember(initial?.id) { mutableStateOf(initial?.hasSlowDns == true) }
+    var isLocked by remember(initial?.id) { mutableStateOf(initial?.isLocked == true) }
+
+    fun pickProtocol(selected: VPNProtocol) {
+        protocol = selected
+        if (selected == VPNProtocol.SSH) {
+            // HTTP Custom defaults SSH to plain (no TLS) on port 22/143;
+            // wrapping a plain SSH port in TLS is the classic "won't connect".
+            security = SecurityType.NONE
+            transportType = TransportType.TCP
+            if (port.trim() == "443") port = "22"
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Tambah Config Manual") },
+        title = { Text(if (initial == null) "Buat Akun Baru" else "Edit Akun") },
         text = {
             Column(
                 modifier = Modifier
@@ -857,13 +874,13 @@ private fun ManualConfigDialog(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     ProtocolButton("VLESS", protocol == VPNProtocol.VLESS, Modifier.weight(1f)) {
-                        protocol = VPNProtocol.VLESS
+                        pickProtocol(VPNProtocol.VLESS)
                     }
                     ProtocolButton("VMess", protocol == VPNProtocol.VMESS, Modifier.weight(1f)) {
-                        protocol = VPNProtocol.VMESS
+                        pickProtocol(VPNProtocol.VMESS)
                     }
                     ProtocolButton("Trojan", protocol == VPNProtocol.TROJAN, Modifier.weight(1f)) {
-                        protocol = VPNProtocol.TROJAN
+                        pickProtocol(VPNProtocol.TROJAN)
                     }
                 }
                 Row(
@@ -871,13 +888,13 @@ private fun ManualConfigDialog(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     ProtocolButton("SS", protocol == VPNProtocol.SHADOWSOCKS, Modifier.weight(1f)) {
-                        protocol = VPNProtocol.SHADOWSOCKS
+                        pickProtocol(VPNProtocol.SHADOWSOCKS)
                     }
                     ProtocolButton("SOCKS", protocol == VPNProtocol.SOCKS, Modifier.weight(1f)) {
-                        protocol = VPNProtocol.SOCKS
+                        pickProtocol(VPNProtocol.SOCKS)
                     }
                     ProtocolButton("HTTP", protocol == VPNProtocol.HTTP, Modifier.weight(1f)) {
-                        protocol = VPNProtocol.HTTP
+                        pickProtocol(VPNProtocol.HTTP)
                     }
                 }
                 Row(
@@ -885,7 +902,7 @@ private fun ManualConfigDialog(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     ProtocolButton("SSH", protocol == VPNProtocol.SSH, Modifier.weight(1f)) {
-                        protocol = VPNProtocol.SSH
+                        pickProtocol(VPNProtocol.SSH)
                     }
                     Spacer(modifier = Modifier.weight(1f))
                     Spacer(modifier = Modifier.weight(1f))
@@ -898,20 +915,25 @@ private fun ManualConfigDialog(
                     singleLine = true,
                     label = { Text("Nama") }
                 )
-                OutlinedTextField(
-                    value = address,
-                    onValueChange = { address = it.trim() },
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    label = { Text("Server Address") }
-                )
-                OutlinedTextField(
-                    value = port,
-                    onValueChange = { port = it.filter(Char::isDigit).take(5) },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    label = { Text("Port") }
-                )
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    OutlinedTextField(
+                        value = address,
+                        onValueChange = { address = it.trim() },
+                        modifier = Modifier.weight(2f),
+                        singleLine = true,
+                        label = { Text("Server Address") }
+                    )
+                    OutlinedTextField(
+                        value = port,
+                        onValueChange = { port = it.filter(Char::isDigit).take(5) },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true,
+                        label = { Text("Port") }
+                    )
+                }
 
                 when (protocol) {
                     VPNProtocol.VMESS, VPNProtocol.VLESS -> {
@@ -1010,47 +1032,67 @@ private fun ManualConfigDialog(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         ProtocolButton(
-                            "None",
+                            "SSH Biasa",
                             security == SecurityType.NONE,
                             Modifier.weight(1f)
                         ) {
                             security = SecurityType.NONE
                         }
                         ProtocolButton(
-                            "TLS (SSH SSL)",
+                            "SSH SSL/TLS",
                             security == SecurityType.TLS,
                             Modifier.weight(1f)
                         ) {
                             security = SecurityType.TLS
                         }
                     }
-                    OutlinedTextField(
-                        value = sni,
-                        onValueChange = { sni = it.trim() },
+                    if (security == SecurityType.TLS) {
+                        OutlinedTextField(
+                            value = sni,
+                            onValueChange = { sni = it.trim() },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            label = { Text("SNI (untuk SSH SSL)") }
+                        )
+                    }
+                    if (transportType == TransportType.WEBSOCKET) {
+                        OutlinedTextField(
+                            value = host,
+                            onValueChange = { host = it.trim() },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            label = { Text("WS Host (opsional)") }
+                        )
+                        OutlinedTextField(
+                            value = path,
+                            onValueChange = { path = it.trim() },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            label = { Text("WS Path (opsional, default /)") }
+                        )
+                    }
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        label = { Text("SNI (untuk SSH SSL)") }
-                    )
-                    OutlinedTextField(
-                        value = host,
-                        onValueChange = { host = it.trim() },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        label = { Text("Host / WS Host (opsional)") }
-                    )
-                    OutlinedTextField(
-                        value = path,
-                        onValueChange = { path = it.trim() },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        label = { Text("Path WS (opsional, default /)") }
-                    )
-                    OutlinedTextField(
-                        value = payload,
-                        onValueChange = { payload = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        minLines = 3,
-                        label = { Text("Payload (opsional): [host] [port] [sni] [crlf]") }
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Pakai Payload")
+                        Switch(checked = usePayload, onCheckedChange = { usePayload = it })
+                    }
+                    if (usePayload) {
+                        OutlinedTextField(
+                            value = payload,
+                            onValueChange = { payload = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            minLines = 3,
+                            label = { Text("Payload: [host] [port] [sni] [crlf]") }
+                        )
+                    }
+                    Text(
+                        text = "Port: SSH biasa 22/143, SSH SSL 443, WebSocket 80/8080. " +
+                            "Akun format host:port@user:pass bisa ditempel lewat menu Import.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
 
@@ -1105,43 +1147,35 @@ private fun ManualConfigDialog(
                         }
                     }
 
-                    OutlinedTextField(
-                        value = host,
-                        onValueChange = { host = it.trim() },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        label = { Text("Host") }
-                    )
-                    OutlinedTextField(
-                        value = path,
-                        onValueChange = { path = it.trim() },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        label = { Text("Path / Service Name") }
-                    )
-                    OutlinedTextField(
-                        value = sni,
-                        onValueChange = { sni = it.trim() },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        label = { Text("SNI / OneRing (onering:origin:cover)") }
-                    )
-
-                    Text("SlowDNS (opsional)", style = MaterialTheme.typography.labelMedium)
-                    OutlinedTextField(
-                        value = slowdnsNs,
-                        onValueChange = { slowdnsNs = it.trim() },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        label = { Text("SlowDNS NS Domain") }
-                    )
-                    OutlinedTextField(
-                        value = slowdnsKey,
-                        onValueChange = { slowdnsKey = it.trim() },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        label = { Text("SlowDNS Pubkey (64 hex)") }
-                    )
+                    if (transportType != TransportType.TCP) {
+                        OutlinedTextField(
+                            value = host,
+                            onValueChange = { host = it.trim() },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            label = { Text("Host") }
+                        )
+                        OutlinedTextField(
+                            value = path,
+                            onValueChange = { path = it.trim() },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            label = {
+                                Text(
+                                    if (transportType == TransportType.GRPC) "Service Name" else "Path"
+                                )
+                            }
+                        )
+                    }
+                    if (security != SecurityType.NONE) {
+                        OutlinedTextField(
+                            value = sni,
+                            onValueChange = { sni = it.trim() },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            label = { Text("SNI / OneRing (onering:origin:cover)") }
+                        )
+                    }
 
                     if (security == SecurityType.REALITY) {
                         OutlinedTextField(
@@ -1173,6 +1207,52 @@ private fun ManualConfigDialog(
                             label = { Text("Spider X") }
                         )
                     }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("SlowDNS")
+                        Switch(checked = useSlowDns, onCheckedChange = { useSlowDns = it })
+                    }
+                    if (useSlowDns) {
+                        OutlinedTextField(
+                            value = slowdnsNs,
+                            onValueChange = { slowdnsNs = it.trim() },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            label = { Text("SlowDNS NS Domain") }
+                        )
+                        OutlinedTextField(
+                            value = slowdnsKey,
+                            onValueChange = { slowdnsKey = it.trim() },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            label = { Text("SlowDNS Pubkey (64 hex)") }
+                        )
+                    }
+                }
+
+                if (initial != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text("Config Lock")
+                            Text(
+                                if (isLocked) "Locked" else "Unlocked",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                            )
+                        }
+                        Switch(
+                            checked = isLocked,
+                            onCheckedChange = { isLocked = it }
+                        )
+                    }
                 }
             }
         },
@@ -1180,10 +1260,19 @@ private fun ManualConfigDialog(
             Button(
                 onClick = {
                     val cleanPort = port.toIntOrNull()?.coerceIn(1, 65535)
-                        ?: defaultPort(protocol, security)
+                        ?: defaultPort(protocol, security, transportType)
+                    val cleanName = name.trim().takeIf { it.isNotEmpty() }
+                        ?: initial?.name?.takeIf { it.isNotBlank() }
+                        ?: "Manual ${protocol.name}"
+                    val savedPayload = if (protocol == VPNProtocol.SSH) {
+                        if (usePayload) payload.trim() else ""
+                    } else {
+                        payload.trim()
+                    }
                     onSave(
                         VPNConfig(
-                            name = name.trim().ifBlank { "Manual ${protocol.name}" },
+                            id = initial?.id ?: 0,
+                            name = cleanName,
                             protocol = protocol,
                             address = address.trim(),
                             port = cleanPort,
@@ -1193,7 +1282,7 @@ private fun ManualConfigDialog(
                             username = username.trim(),
                             password = password.trim(),
                             method = method.trim(),
-                            payload = payload.trim(),
+                            payload = savedPayload,
                             transportType = transportType,
                             security = security,
                             host = host.trim(),
@@ -1203,8 +1292,20 @@ private fun ManualConfigDialog(
                             shortId = shortId.trim(),
                             fingerprint = fingerprint.trim(),
                             spiderX = spiderX.trim(),
-                            slowdnsNs = slowdnsNs.trim(),
-                            slowdnsKey = slowdnsKey.trim()
+                            slowdnsNs = if (useSlowDns) slowdnsNs.trim() else "",
+                            slowdnsKey = if (useSlowDns) slowdnsKey.trim() else "",
+                            rawConfig = initial?.rawConfig.orEmpty(),
+                            isLocked = if (initial != null) isLocked else false,
+                            lockPassword = initial?.lockPassword.orEmpty(),
+                            isExpired = initial?.isExpired ?: false,
+                            expireDate = initial?.expireDate ?: 0,
+                            watermark = initial?.watermark.orEmpty(),
+                            dnsRemote = initial?.dnsRemote ?: "8.8.8.8",
+                            isPinned = initial?.isPinned ?: false,
+                            source = initial?.source ?: VPNConfigSource.MANUAL,
+                            freeAccountId = initial?.freeAccountId.orEmpty(),
+                            createdAt = initial?.createdAt ?: System.currentTimeMillis(),
+                            updatedAt = System.currentTimeMillis()
                         )
                     )
                 },
@@ -1231,23 +1332,33 @@ private fun ProtocolButton(
     if (selected) {
         Button(
             onClick = onClick,
-            modifier = modifier
+            modifier = modifier.height(40.dp),
+            shape = RoundedCornerShape(10.dp)
         ) {
             Text(text, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     } else {
-        TextButton(
+        OutlinedButton(
             onClick = onClick,
-            modifier = modifier
+            modifier = modifier.height(40.dp),
+            shape = RoundedCornerShape(10.dp)
         ) {
             Text(text, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
 
-private fun defaultPort(protocol: VPNProtocol, security: SecurityType): Int {
+private fun defaultPort(
+    protocol: VPNProtocol,
+    security: SecurityType,
+    transportType: TransportType
+): Int {
     return when {
-        protocol == VPNProtocol.SSH -> if (security == SecurityType.TLS) 443 else 22
+        protocol == VPNProtocol.SSH -> when {
+            security == SecurityType.TLS -> 443
+            transportType == TransportType.WEBSOCKET -> 80
+            else -> 22
+        }
         protocol == VPNProtocol.SOCKS -> 1080
         protocol == VPNProtocol.HTTP -> 80
         security == SecurityType.NONE -> 80
@@ -1260,167 +1371,4 @@ private fun looksLikeRemoteUrl(text: String): Boolean {
     if (clean.lineSequence().count() != 1) return false
     return clean.startsWith("http://", ignoreCase = true) ||
         clean.startsWith("https://", ignoreCase = true)
-}
-
-@Composable
-private fun EditConfigDialog(
-    config: VPNConfig,
-    onDismiss: () -> Unit,
-    onSave: (VPNConfig) -> Unit
-) {
-    var name by remember(config.id) { mutableStateOf(config.name) }
-    var address by remember(config.id) { mutableStateOf(config.address) }
-    var port by remember(config.id) { mutableStateOf(config.port.toString()) }
-    var uuid by remember(config.id) { mutableStateOf(config.uuid) }
-    var username by remember(config.id) { mutableStateOf(config.username) }
-    var password by remember(config.id) { mutableStateOf(config.password) }
-    var host by remember(config.id) { mutableStateOf(config.host) }
-    var path by remember(config.id) { mutableStateOf(config.path) }
-    var sni by remember(config.id) { mutableStateOf(config.sni) }
-    var payload by remember(config.id) { mutableStateOf(config.payload) }
-    var slowdnsNs by remember(config.id) { mutableStateOf(config.slowdnsNs) }
-    var slowdnsKey by remember(config.id) { mutableStateOf(config.slowdnsKey) }
-    var isLocked by remember(config.id) { mutableStateOf(config.isLocked) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Edit Config") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    label = { Text("Name") }
-                )
-                OutlinedTextField(
-                    value = address,
-                    onValueChange = { address = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    label = { Text("Server Address") }
-                )
-                OutlinedTextField(
-                    value = port,
-                    onValueChange = { port = it.filter(Char::isDigit).take(5) },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    label = { Text("Port") }
-                )
-                OutlinedTextField(
-                    value = uuid,
-                    onValueChange = { uuid = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    label = { Text("UUID / User ID") }
-                )
-                OutlinedTextField(
-                    value = username,
-                    onValueChange = { username = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    label = { Text("Username (SSH/SOCKS/HTTP)") }
-                )
-                OutlinedTextField(
-                    value = password,
-                    onValueChange = { password = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    label = { Text("Password") }
-                )
-                OutlinedTextField(
-                    value = host,
-                    onValueChange = { host = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    label = { Text("Host") }
-                )
-                OutlinedTextField(
-                    value = path,
-                    onValueChange = { path = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    label = { Text("Path") }
-                )
-                OutlinedTextField(
-                    value = sni,
-                    onValueChange = { sni = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    label = { Text("SNI / OneRing (onering:origin:cover)") }
-                )
-                OutlinedTextField(
-                    value = payload,
-                    onValueChange = { payload = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    minLines = 3,
-                    label = { Text("Payload SSH (opsional)") }
-                )
-                OutlinedTextField(
-                    value = slowdnsNs,
-                    onValueChange = { slowdnsNs = it.trim() },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    label = { Text("SlowDNS NS Domain (opsional)") }
-                )
-                OutlinedTextField(
-                    value = slowdnsKey,
-                    onValueChange = { slowdnsKey = it.trim() },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    label = { Text("SlowDNS Pubkey 64 hex (opsional)") }
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column {
-                        Text("Config Lock")
-                        Text(
-                            if (isLocked) "Locked" else "Unlocked",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
-                        )
-                    }
-                    Switch(
-                        checked = isLocked,
-                        onCheckedChange = { isLocked = it }
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    onSave(
-                        config.copy(
-                            name = name.trim(),
-                            address = address.trim(),
-                            port = port.toIntOrNull()?.coerceIn(1, 65535) ?: config.port,
-                            uuid = uuid.trim(),
-                            username = username.trim(),
-                            password = password.trim(),
-                            payload = payload.trim(),
-                            host = host.trim(),
-                            path = path.trim(),
-                            sni = sni.trim(),
-                            slowdnsNs = slowdnsNs.trim(),
-                            slowdnsKey = slowdnsKey.trim(),
-                            isLocked = isLocked
-                        )
-                    )
-                },
-                enabled = name.isNotBlank() && address.isNotBlank()
-            ) {
-                Text("Save")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel")
-            }
-        }
-    )
 }

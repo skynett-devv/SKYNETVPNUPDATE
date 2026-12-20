@@ -332,12 +332,10 @@ class SkyVPNService : VpnService() {
 
         val localSocksHost: String
         val localSocksPort: Int
-        val localHttpPort: Int
         if (isSsh) {
             // SSH core already started above; TUN forwards into its SOCKS.
             localSocksHost = SshCoreManager.LOCAL_SOCKS_HOST
             localSocksPort = SshCoreManager.LOCAL_SOCKS_PORT
-            localHttpPort = SshCoreManager.LOCAL_HTTP_PORT
         } else {
             val xrayStarted = XrayCoreManager.start(effectiveConfig, xrayConfig)
             if (!xrayStarted) {
@@ -352,7 +350,6 @@ class SkyVPNService : VpnService() {
             }
             localSocksHost = XrayCoreManager.LOCAL_SOCKS_HOST
             localSocksPort = XrayCoreManager.LOCAL_SOCKS_PORT
-            localHttpPort = XrayCoreManager.LOCAL_HTTP_PORT
         }
 
         val tunStarted = TUNManager.start(
@@ -378,7 +375,7 @@ class SkyVPNService : VpnService() {
         ))
         startForeground(SkyVPNApp.VPN_NOTIFICATION_ID, createNotification("Checking config connection..."))
 
-        val health = verifyConfigConnection(localHttpPort)
+        val health = verifyConfigConnection(localSocksPort)
         if (health.wasCancelled) {
             cleanupVpnResources()
             publishState(ConnectionState())
@@ -503,7 +500,7 @@ class SkyVPNService : VpnService() {
         coreWatchJob = null
     }
 
-    private suspend fun verifyConfigConnection(httpPort: Int = XrayCoreManager.LOCAL_HTTP_PORT): ConnectionHealth {
+    private suspend fun verifyConfigConnection(socksPort: Int = XrayCoreManager.LOCAL_SOCKS_PORT): ConnectionHealth {
         delay(800)
         val testUrls = listOf(
             "http://connectivitycheck.gstatic.com/generate_204",
@@ -514,7 +511,7 @@ class SkyVPNService : VpnService() {
 
         repeat(2) { attempt ->
             for (url in testUrls) {
-                val result = checkUrlThroughXrayProxy(url, httpPort)
+                val result = checkUrlThroughLocalProxy(url, socksPort)
                 if (result.isConnected) return result
                 lastError = result.message
             }
@@ -528,11 +525,13 @@ class SkyVPNService : VpnService() {
         )
     }
 
-    private suspend fun checkUrlThroughXrayProxy(url: String, httpPort: Int): ConnectionHealth = withContext(Dispatchers.IO) {
+    private suspend fun checkUrlThroughLocalProxy(url: String, socksPort: Int): ConnectionHealth = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
+        // Probe through the same SOCKS path the TUN uses, so an SSH config
+        // is verified exactly the way app traffic will flow.
         val proxy = Proxy(
-            Proxy.Type.HTTP,
-            InetSocketAddress(XrayCoreManager.LOCAL_SOCKS_HOST, httpPort)
+            Proxy.Type.SOCKS,
+            InetSocketAddress(XrayCoreManager.LOCAL_SOCKS_HOST, socksPort)
         )
 
         try {

@@ -155,6 +155,12 @@ jobs:
         shell: bash
         run: |
           set -e
+          # Tag build wins: pushing tag v1.2.3 builds version 1.2.3 exactly.
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            APP_VERSION="${GITHUB_REF_NAME#v}"
+            echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"
+            echo "APP_VERSION_NAME=$APP_VERSION" >> "$GITHUB_ENV"
+          fi
           # Serba otomatis: versi kosong -> naikkan patch dari release terbaru.
           if [ -z "${APP_VERSION:-}" ]; then
             LATEST_TAG="$(gh api "repos/${{ github.repository }}/releases/latest" --jq '.tag_name' 2>/dev/null || true)"
@@ -190,6 +196,19 @@ jobs:
           echo "SKYNETVPN_KEYSTORE_PASSWORD=${{ secrets.SKYNETVPN_KEYSTORE_PASSWORD }}" >> "$GITHUB_ENV"
           echo "SKYNETVPN_KEY_ALIAS=${{ secrets.SKYNETVPN_KEY_ALIAS }}" >> "$GITHUB_ENV"
           echo "SKYNETVPN_KEY_PASSWORD=${{ secrets.SKYNETVPN_KEY_PASSWORD }}" >> "$GITHUB_ENV"
+
+      # Without keystore secrets, sign with the committed stable keystore so
+      # every APK has the SAME signature and users can update in place
+      # instead of having to uninstall the old app first. (If the secret
+      # exists it keeps being used and nothing changes.)
+      - name: Use stable project keystore when secret is missing
+        if: env.BUILD_TYPE == 'release' && env.KEYSTORE_BASE64 == ''
+        shell: bash
+        run: |
+          echo "SKYNETVPN_KEYSTORE_PATH=$GITHUB_WORKSPACE/skynet-dev.keystore" >> "$GITHUB_ENV"
+          echo "SKYNETVPN_KEYSTORE_PASSWORD=skynetvpn" >> "$GITHUB_ENV"
+          echo "SKYNETVPN_KEY_ALIAS=skynetvpn" >> "$GITHUB_ENV"
+          echo "SKYNETVPN_KEY_PASSWORD=skynetvpn" >> "$GITHUB_ENV"
 
       - name: Build tun2socks engine AAR
         shell: bash

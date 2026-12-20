@@ -5,6 +5,8 @@ import com.jcraft.jsch.ChannelDirectTCPIP
 import com.jcraft.jsch.JSch
 import com.jcraft.jsch.Session
 import com.jcraft.jsch.SocketFactory
+import com.jcraft.jsch.UIKeyboardInteractive
+import com.jcraft.jsch.UserInfo
 import com.skyvpn.app.domain.model.SecurityType
 import com.skyvpn.app.domain.model.TransportType
 import com.skyvpn.app.domain.model.VPNConfig
@@ -47,8 +49,8 @@ object SshCoreManager {
     const val LOCAL_SOCKS_PORT = 10810
     const val LOCAL_HTTP_PORT = 10811
 
-    private const val CONNECT_TIMEOUT_MS = 15_000
-    private const val CHANNEL_TIMEOUT_MS = 15_000
+    private const val CONNECT_TIMEOUT_MS = 30_000
+    private const val CHANNEL_TIMEOUT_MS = 20_000
     private const val MAX_HTTP_HEADER_BYTES = 16 * 1024
     private const val MAX_WS_FRAME_BYTES = 16 * 1024 * 1024
 
@@ -62,6 +64,10 @@ object SshCoreManager {
 
     @Volatile
     private var running = false
+
+    // JSch sessions are not safe for concurrent channel opens; tun2socks
+    // opens many connections at once, so serialize open+connect.
+    private val channelOpenLock = Any()
 
     @Volatile
     private var protectSocket: ((Socket) -> Boolean)? = null
@@ -82,24 +88,23 @@ object SshCoreManager {
             val exec = Executors.newCachedThreadPool(daemonThreadFactory)
             executor = exec
 
-            val jsch = JSch()
-            val ses = jsch.getSession(
-                config.username.ifBlank { "root" },
-                config.address,
-                config.port
-            )
-            ses.setPassword(config.password)
-            // HTTP Custom has no known-hosts prompt; accept any host key.
-            ses.setConfig("StrictHostKeyChecking", "no")
-            ses.setConfig("PreferredAuthentications", "password,keyboard-interactive")
-            ses.setSocketFactory(SshSocketFactory(config, protectSocket))
-            ses.setServerAliveInterval(30_000)
-            ses.setTimeout(CONNECT_TIMEOUT_MS)
-            ses.connect(CONNECT_TIMEOUT_MS)
-            if (!ses.isConnected) {
-                throw IOException("SSH session did not connect to ${config.address}:${config.port}")
+            var ses: Session? = null
+            var lastConnectError: Throwable? = null
+            repeat(2) { attempt ->
+                try {
+                    ses = connectSession(config)
+                } catch (e: Throwable) {
+                    lastConnectError = e
+                    Timber.w(e, "SSH connect attempt ${attempt + 1} failed")
+                    if (attempt == 0) Thread.sleep(1_000)
+                }
             }
-            session = ses
+            session = ses?.takeIf { it.isConnected }
+                ?: throw IOException(
+                    lastConnectError?.message
+                        ?: "SSH session did not connect to ${config.address}:${config.port}",
+                    lastConnectError
+                )
             running = true
 
             socksServer = startServer(LOCAL_SOCKS_PORT, ::handleSocksClient, "ssh-socks")
@@ -118,6 +123,76 @@ object SshCoreManager {
             stop()
             false
         }
+    }
+
+    private fun connectSession(config: VPNConfig): Session {
+        val jsch = JSch()
+        val ses = jsch.getSession(
+            config.username.ifBlank { "root" },
+            config.address,
+            config.port
+        )
+        ses.setPassword(config.password)
+        ses.setUserInfo(PasswordUserInfo(config.password))
+        // HTTP Custom has no known-hosts prompt; accept any host key.
+        ses.setConfig("StrictHostKeyChecking", "no")
+        ses.setConfig("PreferredAuthentications", "password,keyboard-interactive")
+        appendLegacyAlgorithms(ses)
+        ses.setSocketFactory(SshSocketFactory(config, protectSocket))
+        ses.setServerAliveInterval(30_000)
+        ses.setTimeout(CONNECT_TIMEOUT_MS)
+        ses.connect(CONNECT_TIMEOUT_MS)
+        return ses
+    }
+
+    /** Old Dropbear/OpenSSH servers often only offer legacy algorithms. */
+    private fun appendLegacyAlgorithms(ses: Session) {
+        fun append(key: String, extra: String) {
+            runCatching {
+                val current = ses.getConfig(key)?.trimEnd(',')
+                if (!current.isNullOrBlank()) {
+                    ses.setConfig(key, "$current,$extra")
+                }
+            }
+        }
+        append(
+            "kex",
+            "diffie-hellman-group14-sha1,diffie-hellman-group1-sha1," +
+                "diffie-hellman-group-exchange-sha1"
+        )
+        append("server_host_key", "ssh-rsa,ssh-dss")
+        append("cipher.c2s", "aes128-cbc,aes192-cbc,aes256-cbc,3des-cbc")
+        append("cipher.s2c", "aes128-cbc,aes192-cbc,aes256-cbc,3des-cbc")
+        append("mac.c2s", "hmac-sha1")
+        append("mac.s2c", "hmac-sha1")
+    }
+
+    /**
+     * Answers password and keyboard-interactive prompts with the account
+     * password. Must implement both interfaces: in this JSch version,
+     * keyboard-interactive auth is skipped entirely when the UserInfo
+     * does not also implement UIKeyboardInteractive.
+     */
+    private class PasswordUserInfo(private val password: String) : UserInfo, UIKeyboardInteractive {
+        override fun getPassphrase(): String = ""
+
+        override fun getPassword(): String = password
+
+        override fun promptPassword(message: String?): Boolean = true
+
+        override fun promptPassphrase(message: String?): Boolean = true
+
+        override fun promptYesNo(message: String?): Boolean = true
+
+        override fun promptKeyboardInteractive(
+            destination: String?,
+            name: String?,
+            instruction: String?,
+            prompt: Array<out String>?,
+            echo: BooleanArray?
+        ): Array<String> = Array(prompt?.size ?: 0) { password }
+
+        override fun showMessage(message: String?) = Unit
     }
 
     fun stop() {
@@ -170,7 +245,7 @@ object SshCoreManager {
         val output: OutputStream
     )
 
-    private fun openTunnel(targetHost: String, targetPort: Int): Tunnel {
+    private fun openTunnel(targetHost: String, targetPort: Int): Tunnel = synchronized(channelOpenLock) {
         val ses = session?.takeIf { it.isConnected }
             ?: throw IOException("SSH session is not connected")
         val channel = ses.openChannel("direct-tcpip") as ChannelDirectTCPIP
@@ -347,6 +422,7 @@ object SshCoreManager {
             if (parts.size < 2) return
             val method = parts[0]
             val target = parts[1]
+            var forwardHeader: ByteArray? = null
 
             val tunnel = try {
                 if (method.equals("CONNECT", ignoreCase = true)) {
@@ -363,6 +439,7 @@ object SshCoreManager {
                     val host = uri?.host ?: hostHeader.substringBefore(':')
                     if (host.isNullOrBlank()) return
                     val port = uri?.port?.takeIf { it > 0 } ?: 80
+                    forwardHeader = rewriteAbsoluteRequestLine(header, method, uri)
                     openTunnel(host, port)
                 }
             } catch (e: Exception) {
@@ -379,7 +456,7 @@ object SshCoreManager {
                     output.write("HTTP/1.1 200 Connection Established\r\n\r\n".toByteArray())
                     output.flush()
                 } else {
-                    tunnel.output.write(header)
+                    tunnel.output.write(forwardHeader ?: header)
                     tunnel.output.flush()
                 }
                 client.soTimeout = 0
@@ -388,6 +465,18 @@ object SshCoreManager {
                 runCatching { tunnel.channel.disconnect() }
             }
         }
+    }
+
+    /** Proxy-style absolute URI (`GET http://host/path`) -> origin-form (`GET /path`). */
+    private fun rewriteAbsoluteRequestLine(header: ByteArray, method: String, uri: URI?): ByteArray {
+        if (uri?.host == null) return header
+        val text = String(header, Charsets.UTF_8)
+        val lineEnd = text.indexOf('\n')
+        if (lineEnd < 0) return header
+        val path = uri.rawPath?.ifBlank { "/" } ?: "/"
+        val query = uri.rawQuery?.let { "?$it" } ?: ""
+        val originForm = "$method $path$query HTTP/1.1"
+        return (originForm + "\r\n" + text.substring(lineEnd + 1)).toByteArray(Charsets.UTF_8)
     }
 
     /** Reads one HTTP header block byte-exactly (no body bytes consumed). */

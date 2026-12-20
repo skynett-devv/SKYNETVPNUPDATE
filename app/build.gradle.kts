@@ -50,12 +50,27 @@ android {
                 keyPassword = System.getenv("SKYNETVPN_KEY_PASSWORD")
             }
         }
+        // Stable signing identity for every build. Android only allows an
+        // update over an installed app when the signature matches, so debug
+        // builds must NOT use the per-machine auto-generated debug key
+        // (it changes on every CI runner and forces users to uninstall).
+        // The committed dev keystore below keeps one identity everywhere;
+        // set the SKYNETVPN_KEYSTORE_* secrets to override it for release.
+        getByName("debug") {
+            storeFile = file("$rootDir/skynet-dev.keystore")
+            storePassword = "skynetvpn"
+            keyAlias = "skynetvpn"
+            keyPassword = "skynetvpn"
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
             isShrinkResources = false
+            // Without keystore secrets, fall back to the stable debug
+            // identity (committed skynet-dev.keystore) instead of an
+            // unsigned/ephemeral key, so updates keep installing.
             signingConfig = if (!System.getenv("SKYNETVPN_KEYSTORE_PATH").isNullOrBlank()) {
                 signingConfigs.getByName("release")
             } else {
