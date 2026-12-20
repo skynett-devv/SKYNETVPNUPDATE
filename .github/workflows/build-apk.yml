@@ -12,25 +12,25 @@ on:
       build_type:
         description: "Build type"
         required: true
-        default: "debug"
+        default: "release"
         type: choice
         options:
-          - debug
           - release
+          - debug
       publish_release:
         description: "Upload to GitHub Releases"
         required: true
-        default: false
+        default: true
         type: boolean
       app_version:
-        description: "App/release version, example: 1.0.8"
-        required: true
-        default: "1.0.8"
+        description: "App/release version, leave empty for automatic next version from latest release"
+        required: false
+        default: ""
         type: string
       version_code:
-        description: "Android versionCode, must increase each release"
-        required: true
-        default: "9"
+        description: "Android versionCode, leave empty to auto-derive from app version"
+        required: false
+        default: ""
         type: string
       release_tag:
         description: "GitHub release tag, leave empty to use v<app_version>"
@@ -50,7 +50,7 @@ on:
 
 jobs:
   build:
-    name: Build ${{ matrix.abi }} ${{ inputs.build_type || 'debug' }} APK
+    name: Build ${{ matrix.abi }} ${{ inputs.build_type || (startsWith(github.ref, 'refs/tags/') && 'release' || 'debug') }} APK
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -62,9 +62,9 @@ jobs:
 
     env:
       APP_NAME: SkynetVPN
-      APP_VERSION: ${{ inputs.app_version || '1.0.8' }}
-      APP_VERSION_NAME: ${{ inputs.app_version || '1.0.8' }}
-      APP_VERSION_CODE: ${{ inputs.version_code || '9' }}
+      APP_VERSION: ${{ inputs.app_version || '' }}
+      APP_VERSION_NAME: ${{ inputs.app_version || '' }}
+      APP_VERSION_CODE: ${{ inputs.version_code || '' }}
       RELEASE_TAG: ${{ inputs.release_tag || '' }}
       BUILD_TYPE: ${{ inputs.build_type || (startsWith(github.ref, 'refs/tags/') && 'release' || 'debug') }}
       TARGET_ABI: ${{ matrix.abi }}
@@ -154,10 +154,32 @@ jobs:
       - name: Prepare release version
         shell: bash
         run: |
-          if [ -z "$RELEASE_TAG" ]; then
+          set -e
+          # Serba otomatis: versi kosong -> naikkan patch dari release terbaru.
+          if [ -z "${APP_VERSION:-}" ]; then
+            LATEST_TAG="$(gh api "repos/${{ github.repository }}/releases/latest" --jq '.tag_name' 2>/dev/null || true)"
+            CORE="${LATEST_TAG#v}"
+            CORE="${CORE%%-*}"
+            MAJOR="$(echo "$CORE" | cut -d. -f1)"
+            MINOR="$(echo "$CORE" | cut -d. -f2)"
+            PATCH="$(echo "$CORE" | cut -d. -f3)"
+            case "$MAJOR" in ''|*[!0-9]*) MAJOR=1 ;; esac
+            case "$MINOR" in ''|*[!0-9]*) MINOR=0 ;; esac
+            case "$PATCH" in ''|*[!0-9]*) PATCH=0 ;; esac
+            PATCH=$((PATCH + 1))
+            APP_VERSION="${MAJOR}.${MINOR}.${PATCH}"
+            echo "APP_VERSION=${APP_VERSION}" >> "$GITHUB_ENV"
+            echo "APP_VERSION_NAME=${APP_VERSION}" >> "$GITHUB_ENV"
+          fi
+          if [ -z "${APP_VERSION_CODE:-}" ]; then
+            IFS=. read -r VMAJOR VMINOR VPATCH <<< "$APP_VERSION"
+            APP_VERSION_CODE=$((VMAJOR * 10000 + VMINOR * 100 + VPATCH))
+            echo "APP_VERSION_CODE=${APP_VERSION_CODE}" >> "$GITHUB_ENV"
+          fi
+          if [ -z "${RELEASE_TAG:-}" ]; then
             echo "RELEASE_TAG=v${APP_VERSION}" >> "$GITHUB_ENV"
           fi
-          echo "Building app version ${APP_VERSION} (${APP_VERSION_CODE})"
+          echo "Building app version ${APP_VERSION} (${APP_VERSION_CODE}) as ${BUILD_TYPE}"
 
       - name: Decode release keystore
         if: env.BUILD_TYPE == 'release' && env.KEYSTORE_BASE64 != ''
