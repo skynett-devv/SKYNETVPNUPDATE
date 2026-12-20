@@ -1,7 +1,7 @@
 package com.skyvpn.app.domain.model
 
 enum class VPNProtocol {
-    VMESS, VLESS, TROJAN, SHADOWSOCKS, SOCKS, HTTP
+    VMESS, VLESS, TROJAN, SHADOWSOCKS, SOCKS, HTTP, SSH
 }
 
 enum class TransportType {
@@ -39,6 +39,7 @@ data class VPNConfig(
     val username: String = "",
     val password: String = "",
     val method: String = "",
+    val payload: String = "",
     val rawConfig: String = "",
     val isLocked: Boolean = false,
     val lockPassword: String = "",
@@ -59,6 +60,9 @@ data class VPNConfig(
 
     val hasSlowDns: Boolean
         get() = slowdnsNs.isNotBlank() && slowdnsKey.isNotBlank()
+
+    val isSsh: Boolean
+        get() = protocol == VPNProtocol.SSH
 }
 
 data class ServerInfo(

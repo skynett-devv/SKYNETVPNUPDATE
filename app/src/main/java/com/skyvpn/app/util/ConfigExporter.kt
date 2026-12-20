@@ -16,6 +16,7 @@ object ConfigExporter {
             VPNProtocol.SHADOWSOCKS -> exportToSS(config)
             VPNProtocol.SOCKS -> exportToSocks(config)
             VPNProtocol.HTTP -> exportToHTTP(config)
+            VPNProtocol.SSH -> exportToSSH(config)
         }
     }
 
@@ -120,6 +121,24 @@ object ConfigExporter {
         return "http://$auth${config.address}:${config.port}#${Uri.encode(config.name)}"
     }
 
+    fun exportToSSH(config: VPNConfig): String {
+        val auth = if (config.username.isNotEmpty() || config.password.isNotEmpty()) {
+            "${Uri.encode(config.username)}:${Uri.encode(config.password)}@"
+        } else {
+            ""
+        }
+        val params = mutableListOf<String>()
+        params.add(
+            "type=${if (config.transportType == com.skyvpn.app.domain.model.TransportType.WEBSOCKET) "ws" else "tcp"}"
+        )
+        params.add("security=${securityToURI(config.security)}")
+        if (config.host.isNotEmpty()) params.add("host=${Uri.encode(config.host)}")
+        if (config.path.isNotEmpty()) params.add("path=${Uri.encode(config.path)}")
+        if (config.sni.isNotEmpty()) params.add("sni=${Uri.encode(config.sni)}")
+        if (config.payload.isNotEmpty()) params.add("payload=${Uri.encode(config.payload)}")
+        return "ssh://$auth${config.address}:${config.port}?${params.joinToString("&")}#${Uri.encode(config.name)}"
+    }
+
     private fun transportToVMess(type: com.skyvpn.app.domain.model.TransportType): String {
         return when (type) {
             com.skyvpn.app.domain.model.TransportType.TCP -> "tcp"
@@ -156,6 +175,7 @@ object ConfigExporter {
             VPNProtocol.SHADOWSOCKS -> "skynet-ss://"
             VPNProtocol.SOCKS -> "skynet-socks://"
             VPNProtocol.HTTP -> "skynet-http://"
+            VPNProtocol.SSH -> "skynet-ssh://"
         }
     }
 
@@ -173,7 +193,8 @@ object ConfigExporter {
         "skynet-trojan://",
         "skynet-ss://",
         "skynet-socks://",
-        "skynet-http://"
+        "skynet-http://",
+        "skynet-ssh://"
     )
 
     private const val PROTECTED_EXPORT_KEY = "SkynetVPN-Protected-Export-v1"

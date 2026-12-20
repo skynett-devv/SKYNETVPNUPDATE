@@ -45,6 +45,8 @@ object ConfigParser {
                 trimmed.startsWith("socks://") -> parseSocks(trimmed)
                 trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true) ->
                     parseHTTP(trimmed)
+                trimmed.startsWith("ssh://", ignoreCase = true) -> parseSSHUri(trimmed)
+                isBareSshAccount(trimmed) -> parseSshAccountLine(trimmed)
                 trimmed.startsWith("{") -> parseXrayJSON(trimmed)
                 else -> {
                     Timber.w("Unknown config format")
@@ -241,6 +243,80 @@ object ConfigParser {
         )
     }
 
+    private fun parseSSHUri(raw: String): VPNConfig? {
+        val uri = Uri.parse(raw)
+        val address = uri.host ?: return null
+        val params = uri.queryParameterNames.associateWith { uri.getQueryParameter(it) ?: "" }
+        val tls = params["security"].equals("tls", ignoreCase = true) ||
+            params["ssl"].equals("tls", ignoreCase = true) ||
+            params["ssl"].equals("true", ignoreCase = true) ||
+            params["tls"].equals("true", ignoreCase = true)
+        val userInfo = Uri.decode(uri.encodedUserInfo ?: uri.userInfo ?: "")
+        val userParts = userInfo.split(":", limit = 2)
+
+        return VPNConfig(
+            name = uri.fragment ?: "SSH $address",
+            protocol = VPNProtocol.SSH,
+            address = address,
+            port = uri.port.takeIf { it > 0 } ?: if (tls) 443 else 22,
+            username = userParts.getOrNull(0) ?: "",
+            password = userParts.getOrNull(1) ?: "",
+            transportType = if (
+                params["type"].equals("ws", ignoreCase = true) ||
+                params["type"].equals("websocket", ignoreCase = true)
+            ) TransportType.WEBSOCKET else TransportType.TCP,
+            host = params["host"] ?: "",
+            path = params["path"] ?: "",
+            sni = params["sni"] ?: "",
+            security = if (tls) SecurityType.TLS else SecurityType.NONE,
+            payload = params["payload"] ?: "",
+            rawConfig = raw
+        )
+    }
+
+    // HTTP Custom account line: host:port@username:password[#name]
+    private fun parseSshAccountLine(raw: String): VPNConfig? {
+        val parts = raw.trim().split("#", limit = 2)
+        val account = parts[0]
+        val nameHint = parts.getOrNull(1)?.trim().orEmpty()
+        val at = account.lastIndexOf('@')
+        if (at <= 0) return null
+        val left = account.substring(0, at)
+        val right = account.substring(at + 1)
+        val colon = left.lastIndexOf(':')
+        if (colon <= 0) return null
+        val host = left.substring(0, colon)
+        val port = left.substring(colon + 1).toIntOrNull() ?: return null
+        val userColon = right.indexOf(':')
+        if (userColon <= 0) return null
+
+        return VPNConfig(
+            name = nameHint.ifBlank { "SSH $host" },
+            protocol = VPNProtocol.SSH,
+            address = host,
+            port = port,
+            username = right.substring(0, userColon),
+            password = right.substring(userColon + 1),
+            security = SecurityType.NONE,
+            transportType = TransportType.TCP,
+            rawConfig = raw
+        )
+    }
+
+    private fun isBareSshAccount(raw: String): Boolean {
+        if (raw.contains("://") || raw.contains(' ') || raw.contains('\n')) return false
+        val account = raw.substringBefore('#')
+        val at = account.lastIndexOf('@')
+        if (at <= 0) return false
+        val left = account.substring(0, at)
+        val right = account.substring(at + 1)
+        val colon = left.lastIndexOf(':')
+        if (colon <= 0) return false
+        val port = left.substring(colon + 1).toIntOrNull() ?: return false
+        if (port !in 1..65535) return false
+        return right.indexOf(':') > 0
+    }
+
     private fun parseXrayJSON(raw: String): VPNConfig? {
         Timber.w("Raw Xray JSON import is not supported yet")
         return null
@@ -286,7 +362,7 @@ object ConfigParser {
     fun getValidationError(config: VPNConfig): String? {
         if (config.address.isBlank()) return "server address is empty"
         if (config.port !in 1..65535) return "server port is invalid"
-        if (OneRing.isOneRing(config.sni)) {
+        if (config.protocol != VPNProtocol.SSH && OneRing.isOneRing(config.sni)) {
             if (OneRing.parse(config.sni) == null) {
                 return "Invalid OneRing SNI (expected onering:<origin>:<cover>)"
             }
@@ -305,6 +381,15 @@ object ConfigParser {
             VPNProtocol.SHADOWSOCKS ->
                 if (config.method.isBlank() || config.password.isBlank()) "Shadowsocks credentials are incomplete" else null
             VPNProtocol.SOCKS, VPNProtocol.HTTP -> null
+            VPNProtocol.SSH -> when {
+                config.username.isBlank() -> "SSH username is empty"
+                config.password.isBlank() -> "SSH password is empty"
+                config.security == SecurityType.REALITY -> "SSH security must be NONE or TLS"
+                config.transportType != TransportType.TCP &&
+                    config.transportType != TransportType.WEBSOCKET ->
+                    "SSH transport must be TCP or WebSocket"
+                else -> null
+            }
         }
     }
 
@@ -320,6 +405,8 @@ object ConfigParser {
                     trimmed.startsWith("trojan://") ||
                     trimmed.startsWith("ss://") ||
                         trimmed.startsWith("shadowsocks://") ||
+                        trimmed.startsWith("ssh://") ||
+                        isBareSshAccount(trimmed) ||
                         ConfigExporter.isProtectedExport(trimmed)
                 }
             }

@@ -111,6 +111,15 @@ object XrayCoreManager {
             VPNProtocol.SHADOWSOCKS -> generateShadowsocks(effective)
             VPNProtocol.SOCKS -> generateSocks(effective)
             VPNProtocol.HTTP -> generateHTTP(effective)
+            // SSH is served by SshCoreManager, never by Xray; keep the
+            // outbound harmless if a config JSON is generated for one.
+            VPNProtocol.SSH -> """
+                {
+                    "protocol": "freedom",
+                    "tag": "ssh-freedom",
+                    "settings": {}
+                }
+            """.trimIndent()
         }
     }
 

@@ -1,5 +1,6 @@
 package com.skyvpn.app.util
 
+import com.skyvpn.app.core.SshCoreManager
 import com.skyvpn.app.core.XrayCoreManager
 import com.skyvpn.app.domain.model.VPNConfig
 import com.skyvpn.app.domain.model.VPNConfigSource
@@ -40,7 +41,14 @@ object FreeAccountUpdater {
     // cellular IP. Direct remains as fallback if the tunnel itself is dead.
     private fun fetchBodyWithFallback(): String {
         val routes = mutableListOf<Proxy?>()
-        if (XrayCoreManager.isRunning.value) routes += localXrayProxy()
+        if (XrayCoreManager.isRunning.value) {
+            routes += localXrayProxy()
+        } else if (SshCoreManager.isRunning.value) {
+            routes += Proxy(
+                Proxy.Type.HTTP,
+                InetSocketAddress(SshCoreManager.LOCAL_SOCKS_HOST, SshCoreManager.LOCAL_HTTP_PORT)
+            )
+        }
         routes += null
 
         var lastError: Exception? = null

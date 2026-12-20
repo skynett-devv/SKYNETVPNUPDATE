@@ -839,6 +839,7 @@ private fun ManualConfigDialog(
     var spiderX by remember { mutableStateOf("/") }
     var slowdnsNs by remember { mutableStateOf("") }
     var slowdnsKey by remember { mutableStateOf("") }
+    var payload by remember { mutableStateOf("") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -878,6 +879,16 @@ private fun ManualConfigDialog(
                     ProtocolButton("HTTP", protocol == VPNProtocol.HTTP, Modifier.weight(1f)) {
                         protocol = VPNProtocol.HTTP
                     }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ProtocolButton("SSH", protocol == VPNProtocol.SSH, Modifier.weight(1f)) {
+                        protocol = VPNProtocol.SSH
+                    }
+                    Spacer(modifier = Modifier.weight(1f))
+                    Spacer(modifier = Modifier.weight(1f))
                 }
 
                 OutlinedTextField(
@@ -955,7 +966,7 @@ private fun ManualConfigDialog(
                             label = { Text("Password") }
                         )
                     }
-                    VPNProtocol.SOCKS, VPNProtocol.HTTP -> {
+                    VPNProtocol.SOCKS, VPNProtocol.HTTP, VPNProtocol.SSH -> {
                         OutlinedTextField(
                             value = username,
                             onValueChange = { username = it.trim() },
@@ -971,6 +982,76 @@ private fun ManualConfigDialog(
                             label = { Text("Password") }
                         )
                     }
+                }
+
+                if (protocol == VPNProtocol.SSH) {
+                    Text("Mode SSH", style = MaterialTheme.typography.labelMedium)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        ProtocolButton(
+                            "SSH Langsung",
+                            transportType == TransportType.TCP,
+                            Modifier.weight(1f)
+                        ) {
+                            transportType = TransportType.TCP
+                        }
+                        ProtocolButton(
+                            "SSH WebSocket",
+                            transportType == TransportType.WEBSOCKET,
+                            Modifier.weight(1f)
+                        ) {
+                            transportType = TransportType.WEBSOCKET
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        ProtocolButton(
+                            "None",
+                            security == SecurityType.NONE,
+                            Modifier.weight(1f)
+                        ) {
+                            security = SecurityType.NONE
+                        }
+                        ProtocolButton(
+                            "TLS (SSH SSL)",
+                            security == SecurityType.TLS,
+                            Modifier.weight(1f)
+                        ) {
+                            security = SecurityType.TLS
+                        }
+                    }
+                    OutlinedTextField(
+                        value = sni,
+                        onValueChange = { sni = it.trim() },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("SNI (untuk SSH SSL)") }
+                    )
+                    OutlinedTextField(
+                        value = host,
+                        onValueChange = { host = it.trim() },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("Host / WS Host (opsional)") }
+                    )
+                    OutlinedTextField(
+                        value = path,
+                        onValueChange = { path = it.trim() },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("Path WS (opsional, default /)") }
+                    )
+                    OutlinedTextField(
+                        value = payload,
+                        onValueChange = { payload = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        minLines = 3,
+                        label = { Text("Payload (opsional): [host] [port] [sni] [crlf]") }
+                    )
                 }
 
                 if (protocol == VPNProtocol.VMESS ||
@@ -1112,6 +1193,7 @@ private fun ManualConfigDialog(
                             username = username.trim(),
                             password = password.trim(),
                             method = method.trim(),
+                            payload = payload.trim(),
                             transportType = transportType,
                             security = security,
                             host = host.trim(),
@@ -1165,6 +1247,7 @@ private fun ProtocolButton(
 
 private fun defaultPort(protocol: VPNProtocol, security: SecurityType): Int {
     return when {
+        protocol == VPNProtocol.SSH -> if (security == SecurityType.TLS) 443 else 22
         protocol == VPNProtocol.SOCKS -> 1080
         protocol == VPNProtocol.HTTP -> 80
         security == SecurityType.NONE -> 80
@@ -1189,10 +1272,12 @@ private fun EditConfigDialog(
     var address by remember(config.id) { mutableStateOf(config.address) }
     var port by remember(config.id) { mutableStateOf(config.port.toString()) }
     var uuid by remember(config.id) { mutableStateOf(config.uuid) }
+    var username by remember(config.id) { mutableStateOf(config.username) }
     var password by remember(config.id) { mutableStateOf(config.password) }
     var host by remember(config.id) { mutableStateOf(config.host) }
     var path by remember(config.id) { mutableStateOf(config.path) }
     var sni by remember(config.id) { mutableStateOf(config.sni) }
+    var payload by remember(config.id) { mutableStateOf(config.payload) }
     var slowdnsNs by remember(config.id) { mutableStateOf(config.slowdnsNs) }
     var slowdnsKey by remember(config.id) { mutableStateOf(config.slowdnsKey) }
     var isLocked by remember(config.id) { mutableStateOf(config.isLocked) }
@@ -1231,6 +1316,13 @@ private fun EditConfigDialog(
                     label = { Text("UUID / User ID") }
                 )
                 OutlinedTextField(
+                    value = username,
+                    onValueChange = { username = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    label = { Text("Username (SSH/SOCKS/HTTP)") }
+                )
+                OutlinedTextField(
                     value = password,
                     onValueChange = { password = it },
                     modifier = Modifier.fillMaxWidth(),
@@ -1257,6 +1349,13 @@ private fun EditConfigDialog(
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                     label = { Text("SNI / OneRing (onering:origin:cover)") }
+                )
+                OutlinedTextField(
+                    value = payload,
+                    onValueChange = { payload = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 3,
+                    label = { Text("Payload SSH (opsional)") }
                 )
                 OutlinedTextField(
                     value = slowdnsNs,
@@ -1301,7 +1400,9 @@ private fun EditConfigDialog(
                             address = address.trim(),
                             port = port.toIntOrNull()?.coerceIn(1, 65535) ?: config.port,
                             uuid = uuid.trim(),
+                            username = username.trim(),
                             password = password.trim(),
+                            payload = payload.trim(),
                             host = host.trim(),
                             path = path.trim(),
                             sni = sni.trim(),

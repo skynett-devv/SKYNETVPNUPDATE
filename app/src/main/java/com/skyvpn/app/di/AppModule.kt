@@ -36,7 +36,11 @@ object DatabaseModule {
             SkyVPNDatabase::class.java,
             "skyvpn_db"
         )
-            .addMigrations(SkyVPNDatabase.Migration1To2, SkyVPNDatabase.Migration2To3)
+            .addMigrations(
+                SkyVPNDatabase.Migration1To2,
+                SkyVPNDatabase.Migration2To3,
+                SkyVPNDatabase.Migration3To4
+            )
             .fallbackToDestructiveMigration()
             .build()
     }

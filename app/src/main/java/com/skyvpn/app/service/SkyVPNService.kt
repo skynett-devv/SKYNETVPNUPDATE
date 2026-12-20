@@ -13,6 +13,7 @@ import android.os.Process
 import com.skyvpn.app.SkyVPNApp
 import com.skyvpn.app.core.DnsttCoreManager
 import com.skyvpn.app.core.OneRing
+import com.skyvpn.app.core.SshCoreManager
 import com.skyvpn.app.core.TUNManager
 import com.skyvpn.app.core.XrayCoreManager
 import com.skyvpn.app.domain.model.ConnectionState
@@ -85,6 +86,7 @@ class SkyVPNService : VpnService() {
         super.onCreate()
         XrayCoreManager.initialize(this)
         DnsttCoreManager.initialize(this)
+        SshCoreManager.initialize { socket -> protect(socket) }
         TUNManager.initialize(this)
         reconnectManager.bindService(this)
         Timber.i("VPN Service created")
@@ -223,8 +225,12 @@ class SkyVPNService : VpnService() {
             return
         }
 
+        val isSsh = config.isSsh
+
         var effectiveConfig = config
-        if (config.hasSlowDns) {
+        if (config.hasSlowDns && isSsh) {
+            addLog(LogLevel.WARN, "SlowDNS", "SlowDNS fields diabaikan untuk protokol SSH")
+        } else if (config.hasSlowDns) {
             if (DnsttCoreManager.hasBinary()) {
                 val slowDnsStarted = DnsttCoreManager.start(
                     nsDomain = config.slowdnsNs,
@@ -245,8 +251,33 @@ class SkyVPNService : VpnService() {
             }
         }
 
-        val xrayConfig = XrayCoreManager.generateXrayConfig(effectiveConfig)
-        addLog(LogLevel.DEBUG, "Xray", "Config generated for ${effectiveConfig.address}:${effectiveConfig.port}")
+        if (isSsh) {
+            addLog(
+                LogLevel.INFO, "SSH",
+                "Connecting SSH to ${config.address}:${config.port} " +
+                    "(${config.transportType.name} + ${config.security.name})..."
+            )
+            val sshStarted = SshCoreManager.start(config)
+            if (!sshStarted) {
+                val errorMessage = SshCoreManager.getLastError() ?: "Failed to start SSH core"
+                publishState(_connectionState.value.copy(
+                    status = ConnectionStatus.ERROR,
+                    errorMessage = errorMessage
+                ))
+                addLog(LogLevel.ERROR, "SSH", errorMessage)
+                releaseWakeLock()
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                return
+            }
+            addLog(LogLevel.INFO, "SSH", "SSH connected, local SOCKS ${SshCoreManager.LOCAL_SOCKS_HOST}:${SshCoreManager.LOCAL_SOCKS_PORT}")
+        }
+
+        val xrayConfig = if (isSsh) {
+            ""
+        } else {
+            addLog(LogLevel.DEBUG, "Xray", "Config generated for ${effectiveConfig.address}:${effectiveConfig.port}")
+            XrayCoreManager.generateXrayConfig(effectiveConfig)
+        }
 
         val builder = Builder()
             .setSession("SkynetVPN")
@@ -299,22 +330,35 @@ class SkyVPNService : VpnService() {
             return
         }
 
-        val xrayStarted = XrayCoreManager.start(effectiveConfig, xrayConfig)
-        if (!xrayStarted) {
-            val errorMessage = XrayCoreManager.getLastError() ?: "Failed to start Xray core"
-            publishState(_connectionState.value.copy(
-                status = ConnectionStatus.ERROR,
-                errorMessage = errorMessage
-            ))
-            addLog(LogLevel.ERROR, "Xray", errorMessage)
-            stopVpn()
-            return
+        val localSocksHost: String
+        val localSocksPort: Int
+        val localHttpPort: Int
+        if (isSsh) {
+            // SSH core already started above; TUN forwards into its SOCKS.
+            localSocksHost = SshCoreManager.LOCAL_SOCKS_HOST
+            localSocksPort = SshCoreManager.LOCAL_SOCKS_PORT
+            localHttpPort = SshCoreManager.LOCAL_HTTP_PORT
+        } else {
+            val xrayStarted = XrayCoreManager.start(effectiveConfig, xrayConfig)
+            if (!xrayStarted) {
+                val errorMessage = XrayCoreManager.getLastError() ?: "Failed to start Xray core"
+                publishState(_connectionState.value.copy(
+                    status = ConnectionStatus.ERROR,
+                    errorMessage = errorMessage
+                ))
+                addLog(LogLevel.ERROR, "Xray", errorMessage)
+                stopVpn()
+                return
+            }
+            localSocksHost = XrayCoreManager.LOCAL_SOCKS_HOST
+            localSocksPort = XrayCoreManager.LOCAL_SOCKS_PORT
+            localHttpPort = XrayCoreManager.LOCAL_HTTP_PORT
         }
 
         val tunStarted = TUNManager.start(
             vpnInterface = vpnInterface!!,
-            socksHost = XrayCoreManager.LOCAL_SOCKS_HOST,
-            socksPort = XrayCoreManager.LOCAL_SOCKS_PORT
+            socksHost = localSocksHost,
+            socksPort = localSocksPort
         )
         if (!tunStarted) {
             val errorMessage = TUNManager.getLastError() ?: "Failed to start tun2socks"
@@ -334,7 +378,7 @@ class SkyVPNService : VpnService() {
         ))
         startForeground(SkyVPNApp.VPN_NOTIFICATION_ID, createNotification("Checking config connection..."))
 
-        val health = verifyConfigConnection()
+        val health = verifyConfigConnection(localHttpPort)
         if (health.wasCancelled) {
             cleanupVpnResources()
             publishState(ConnectionState())
@@ -443,8 +487,10 @@ class SkyVPNService : VpnService() {
         coreWatchJob = launchSafely("core-watch") {
             while (true) {
                 delay(3000)
-                if (_connectionState.value.status == ConnectionStatus.CONNECTED && !XrayCoreManager.isProcessAlive()) {
-                    addLog(LogLevel.ERROR, "Xray", "Core process stopped unexpectedly")
+                if (_connectionState.value.status == ConnectionStatus.CONNECTED &&
+                    !(XrayCoreManager.isProcessAlive() || SshCoreManager.isSessionAlive())
+                ) {
+                    addLog(LogLevel.ERROR, "Core", "Upstream core stopped unexpectedly")
                     reconnectManager.onConnectionLost()
                     break
                 }
@@ -457,7 +503,7 @@ class SkyVPNService : VpnService() {
         coreWatchJob = null
     }
 
-    private suspend fun verifyConfigConnection(): ConnectionHealth {
+    private suspend fun verifyConfigConnection(httpPort: Int = XrayCoreManager.LOCAL_HTTP_PORT): ConnectionHealth {
         delay(800)
         val testUrls = listOf(
             "http://connectivitycheck.gstatic.com/generate_204",
@@ -468,7 +514,7 @@ class SkyVPNService : VpnService() {
 
         repeat(2) { attempt ->
             for (url in testUrls) {
-                val result = checkUrlThroughXrayProxy(url)
+                val result = checkUrlThroughXrayProxy(url, httpPort)
                 if (result.isConnected) return result
                 lastError = result.message
             }
@@ -478,15 +524,15 @@ class SkyVPNService : VpnService() {
         return ConnectionHealth(
             isConnected = false,
             latencyMs = -1,
-            message = "Config connected to tunnel, but internet check failed. Server, UUID/password, TLS/SNI, or network setting may be wrong. Last error: $lastError"
+            message = "Config connected to tunnel, but internet check failed. Server, credentials, TLS/SNI, payload, or network setting may be wrong. Last error: $lastError"
         )
     }
 
-    private suspend fun checkUrlThroughXrayProxy(url: String): ConnectionHealth = withContext(Dispatchers.IO) {
+    private suspend fun checkUrlThroughXrayProxy(url: String, httpPort: Int): ConnectionHealth = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
         val proxy = Proxy(
             Proxy.Type.HTTP,
-            InetSocketAddress(XrayCoreManager.LOCAL_SOCKS_HOST, XrayCoreManager.LOCAL_HTTP_PORT)
+            InetSocketAddress(XrayCoreManager.LOCAL_SOCKS_HOST, httpPort)
         )
 
         try {
@@ -586,6 +632,7 @@ class SkyVPNService : VpnService() {
         try {
             TUNManager.stop()
             XrayCoreManager.stop()
+            SshCoreManager.stop()
             DnsttCoreManager.stop()
             runCatching {
                 vpnInterface?.close()
@@ -610,13 +657,14 @@ class SkyVPNService : VpnService() {
             vpnInterface != null ||
             TUNManager.isTunActive() ||
             XrayCoreManager.isRunning.value ||
+            SshCoreManager.isRunning.value ||
             DnsttCoreManager.isRunning.value
     }
 
     private fun VPNConfig.validationError(): String? {
         if (address.isBlank()) return "Config server address is empty"
         if (port !in 1..65535) return "Config server port is invalid"
-        if (OneRing.isOneRing(sni)) {
+        if (!isSsh && OneRing.isOneRing(sni)) {
             if (OneRing.parse(sni) == null) {
                 return "Config OneRing SNI is invalid (expected onering:<origin>:<cover>)"
             }
@@ -637,6 +685,16 @@ class SkyVPNService : VpnService() {
                 if (method.isBlank() || password.isBlank()) "Config Shadowsocks credentials are incomplete" else null
             com.skyvpn.app.domain.model.VPNProtocol.SOCKS,
             com.skyvpn.app.domain.model.VPNProtocol.HTTP -> null
+            com.skyvpn.app.domain.model.VPNProtocol.SSH -> when {
+                username.isBlank() -> "Config SSH username is empty"
+                password.isBlank() -> "Config SSH password is empty"
+                security == com.skyvpn.app.domain.model.SecurityType.REALITY ->
+                    "Config SSH security must be NONE or TLS"
+                transportType != com.skyvpn.app.domain.model.TransportType.TCP &&
+                    transportType != com.skyvpn.app.domain.model.TransportType.WEBSOCKET ->
+                    "Config SSH transport must be TCP or WebSocket"
+                else -> null
+            }
         }
     }
 
