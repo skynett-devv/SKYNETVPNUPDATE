@@ -7,7 +7,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [VPNConfigEntity::class, VPNLogEntity::class],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class SkyVPNDatabase : RoomDatabase() {
@@ -32,6 +32,12 @@ abstract class SkyVPNDatabase : RoomDatabase() {
         val Migration3To4 = object : Migration(3, 4) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE vpn_configs ADD COLUMN payload TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
+        val Migration4To5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE vpn_configs ADD COLUMN proxyHost TEXT NOT NULL DEFAULT ''")
             }
         }
     }

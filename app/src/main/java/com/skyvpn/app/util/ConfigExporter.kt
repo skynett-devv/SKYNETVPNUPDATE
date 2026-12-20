@@ -136,6 +136,7 @@ object ConfigExporter {
         if (config.path.isNotEmpty()) params.add("path=${Uri.encode(config.path)}")
         if (config.sni.isNotEmpty()) params.add("sni=${Uri.encode(config.sni)}")
         if (config.payload.isNotEmpty()) params.add("payload=${Uri.encode(config.payload)}")
+        if (config.proxyHost.isNotEmpty()) params.add("proxy=${Uri.encode(config.proxyHost)}")
         return "ssh://$auth${config.address}:${config.port}?${params.joinToString("&")}#${Uri.encode(config.name)}"
     }
 

@@ -29,6 +29,7 @@ data class VPNConfigEntity(
     val password: String = "",
     val method: String = "",
     val payload: String = "",
+    val proxyHost: String = "",
     val rawConfig: String = "",
     val isLocked: Boolean = false,
     val lockPassword: String = "",

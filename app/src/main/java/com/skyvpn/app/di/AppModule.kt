@@ -39,7 +39,8 @@ object DatabaseModule {
             .addMigrations(
                 SkyVPNDatabase.Migration1To2,
                 SkyVPNDatabase.Migration2To3,
-                SkyVPNDatabase.Migration3To4
+                SkyVPNDatabase.Migration3To4,
+                SkyVPNDatabase.Migration4To5
             )
             .fallbackToDestructiveMigration()
             .build()

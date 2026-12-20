@@ -270,6 +270,7 @@ object ConfigParser {
             sni = params["sni"] ?: "",
             security = if (tls) SecurityType.TLS else SecurityType.NONE,
             payload = params["payload"] ?: "",
+            proxyHost = params["proxy"] ?: "",
             rawConfig = raw
         )
     }
@@ -384,6 +385,8 @@ object ConfigParser {
             VPNProtocol.SSH -> when {
                 config.username.isBlank() -> "SSH username is empty"
                 config.password.isBlank() -> "SSH password is empty"
+                config.proxyHost.isNotBlank() && config.proxyEndpoint == null ->
+                    "SSH proxy must be host:port"
                 config.security == SecurityType.REALITY -> "SSH security must be NONE or TLS"
                 config.transportType != TransportType.TCP &&
                     config.transportType != TransportType.WEBSOCKET ->

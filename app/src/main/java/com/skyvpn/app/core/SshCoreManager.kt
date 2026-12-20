@@ -23,6 +23,8 @@ import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
+import java.net.SocketAddress
+import java.net.SocketTimeoutException
 import java.net.Socket
 import java.net.URI
 import java.security.SecureRandom
@@ -31,7 +33,11 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.ThreadFactory
 import java.util.concurrent.atomic.AtomicInteger
+import java.security.cert.X509Certificate
 import javax.net.ssl.SNIHostName
+import javax.net.ssl.SSLContext
+import javax.net.ssl.TrustManager
+import javax.net.ssl.X509TrustManager
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 
@@ -90,9 +96,13 @@ object SshCoreManager {
 
             var ses: Session? = null
             var lastConnectError: Throwable? = null
-            repeat(2) { attempt ->
+            // One session only: connecting a second time on success leaks a
+            // login slot, and many SSH accounts allow a single login
+            // (the server then kills the first session).
+            for (attempt in 0..1) {
                 try {
                     ses = connectSession(config)
+                    break
                 } catch (e: Throwable) {
                     lastConnectError = e
                     Timber.w(e, "SSH connect attempt ${attempt + 1} failed")
@@ -517,7 +527,7 @@ object SshCoreManager {
             .replace("\\n", "\n")
             .replace("[host_port]", "${config.address}:${config.port}")
             .replace("[host_data]", config.address)
-            .replace("[host]", config.address)
+            .replace("[host]", config.host.ifBlank { sni })
             .replace("[port]", config.port.toString())
             .replace("[sni]", sni)
             .replace("[protocol]", protocol)
@@ -525,10 +535,16 @@ object SshCoreManager {
             .replace("[lf]", "\n")
     }
 
-    private fun defaultWebSocketPayload(config: VPNConfig): String {
-        val rawPath = config.path.ifBlank { "/" }
+    private fun defaultWebSocketPayload(
+        config: VPNConfig,
+        pathOverride: String? = null,
+        hostOverride: String? = null
+    ): String {
+        val rawPath = pathOverride?.ifBlank { null }
+            ?: config.path.ifBlank { "/" }
         val path = if (rawPath.startsWith("/")) rawPath else "/$rawPath"
-        val hostHeader = config.host.ifBlank { effectiveSni(config, config.address) }
+        val hostHeader = hostOverride?.ifBlank { null }
+            ?: config.host.ifBlank { effectiveSni(config, config.address) }
         val keyBytes = ByteArray(16).also { SecureRandom().nextBytes(it) }
         val key = Base64.getEncoder().encodeToString(keyBytes)
         return "GET $path HTTP/1.1\r\n" +
@@ -540,39 +556,145 @@ object SshCoreManager {
             "\r\n"
     }
 
+    private fun generatedConnectPayload(config: VPNConfig): String =
+        "CONNECT ${config.address}:${config.port} HTTP/1.1\r\n" +
+            "Host: ${config.address}:${config.port}\r\n" +
+            "\r\n"
+
+    /** Signals that the front server answered the upgrade with a redirect to follow. */
+    private class RedirectSignal(
+        val location: String,
+        statusLine: String
+    ) : IOException(statusLine)
+
     private class SshSocketFactory(
         private val config: VPNConfig,
         private val protect: ((Socket) -> Boolean)?
     ) : SocketFactory {
 
         override fun createSocket(host: String, port: Int): Socket {
-            val raw = Socket()
-            raw.tcpNoDelay = true
-            protect?.invoke(raw)?.let { protected ->
-                if (!protected) Timber.w("VpnService.protect() returned false for SSH socket")
+            val proxy = config.proxyEndpoint
+            if (proxy != null) {
+                // Redirect following is not attempted through a CONNECT
+                // proxy; surface the redirect in the error instead.
+                return try {
+                    attemptConnect(
+                        endpointHost = proxy.first,
+                        endpointPort = proxy.second,
+                        useTls = config.security == SecurityType.TLS,
+                        sniOverride = null,
+                        wsPathOverride = null,
+                        wsHostOverride = null
+                    )
+                } catch (e: RedirectSignal) {
+                    throw IOException(
+                        "SSH upgrade redirected (${e.message}) to ${e.location}",
+                        e
+                    )
+                }
             }
-            raw.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
 
-            var socket: Socket = raw
-            if (config.security == SecurityType.TLS) {
-                socket = wrapTls(raw, host, port)
+            var endpointHost = host
+            var endpointPort = port
+            var useTls = config.security == SecurityType.TLS
+            var sniOverride: String? = null
+            var wsPathOverride: String? = null
+            var wsHostOverride: String? = null
+            var redirects = 0
+            while (true) {
+                try {
+                    return attemptConnect(
+                        endpointHost = endpointHost,
+                        endpointPort = endpointPort,
+                        useTls = useTls,
+                        sniOverride = sniOverride,
+                        wsPathOverride = wsPathOverride,
+                        wsHostOverride = wsHostOverride
+                    )
+                } catch (e: RedirectSignal) {
+                    if (++redirects > 3) {
+                        throw IOException(
+                            "SSH WebSocket upgrade redirect loop (${e.message})",
+                            e
+                        )
+                    }
+                    val location = runCatching { URI(e.location) }.getOrNull()
+                        ?: throw IOException("Invalid redirect Location: ${e.location}", e)
+                    val scheme = location.scheme?.lowercase()
+                    if (!location.host.isNullOrBlank()) {
+                        endpointHost = location.host
+                        endpointPort = location.port.takeIf { it > 0 }
+                            ?: if (scheme == "https") 443 else 80
+                        sniOverride = location.host
+                        wsHostOverride = location.host
+                    }
+                    if (scheme == "https") {
+                        useTls = true
+                    } else if (scheme == "http") {
+                        useTls = false
+                    }
+                    val newPath = location.rawPath?.let { raw ->
+                        if (location.rawQuery != null) "$raw?${location.rawQuery}" else raw
+                    }
+                    if (!newPath.isNullOrBlank()) {
+                        wsPathOverride = newPath
+                    }
+                    Timber.w("SSH upgrade redirect: ${e.message} -> ${e.location}")
+                }
             }
-            val (finalIn, finalOut) = exchangePayload(socket)
-            return StreamSocket(socket, finalIn, finalOut)
         }
 
         override fun getInputStream(socket: Socket): InputStream = socket.getInputStream()
 
         override fun getOutputStream(socket: Socket): OutputStream = socket.getOutputStream()
 
-        private fun wrapTls(raw: Socket, host: String, port: Int): Socket {
-            val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
+        private fun attemptConnect(
+            endpointHost: String,
+            endpointPort: Int,
+            useTls: Boolean,
+            sniOverride: String?,
+            wsPathOverride: String?,
+            wsHostOverride: String?
+        ): Socket {
+            val raw = Socket()
+            raw.tcpNoDelay = true
+            protect?.invoke(raw)?.let { protected ->
+                if (!protected) Timber.w("VpnService.protect() returned false for SSH socket")
+            }
+            var socket: Socket = raw
+            try {
+                raw.connect(InetSocketAddress(endpointHost, endpointPort), CONNECT_TIMEOUT_MS)
+                if (useTls) {
+                    socket = wrapTls(raw, endpointHost, endpointPort, sniOverride)
+                }
+                val (finalIn, finalOut) = exchangePayload(socket, wsPathOverride, wsHostOverride)
+                return StreamSocket(socket, finalIn, finalOut)
+            } catch (e: Throwable) {
+                runCatching { socket.close() }
+                throw e
+            }
+        }
+
+        private fun wrapTls(raw: Socket, host: String, port: Int, sniOverride: String?): Socket {
+            // SSH-SSL (stunnel/HAProxy) servers almost always present a
+            // self-signed certificate for the SNI/bug host, and HTTP
+            // Custom accepts it. The platform default trust manager plus
+            // HTTPS endpoint identification rejected every such server,
+            // so trust any certificate here and keep only the SNI.
+            val trustAll = arrayOf<TrustManager>(object : X509TrustManager {
+                override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
+                override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
+                override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+            })
+            val sslContext = SSLContext.getInstance("TLS")
+            sslContext.init(null, trustAll, SecureRandom())
+            val factory = sslContext.socketFactory
             val ssl = factory.createSocket(raw, host, port, true) as SSLSocket
-            val sni = effectiveSni(config, host)
+            val sni = sniOverride?.takeIf { it.isNotBlank() } ?: effectiveSni(config, host)
             if (sni.isNotBlank() && !isIpLiteral(sni)) {
                 val params = ssl.sslParameters
                 params.serverNames = listOf(SNIHostName(sni))
-                params.endpointIdentificationAlgorithm = "HTTPS"
+                params.endpointIdentificationAlgorithm = null
                 ssl.sslParameters = params
             }
             ssl.soTimeout = CONNECT_TIMEOUT_MS
@@ -582,16 +704,81 @@ object SshCoreManager {
             return ssl
         }
 
-        private fun exchangePayload(socket: Socket): Pair<InputStream, OutputStream> {
+        private class HttpResponseInfo(
+            val status: Int,
+            val statusLine: String,
+            val location: String?,
+            val endedCleanly: Boolean
+        )
+
+        private val redirectCodes = setOf(301, 302, 303, 307, 308)
+
+        private fun exchangePayload(
+            socket: Socket,
+            wsPathOverride: String?,
+            wsHostOverride: String?
+        ): Pair<InputStream, OutputStream> {
             val websocket = config.transportType == TransportType.WEBSOCKET
-            val template = config.payload.ifBlank {
-                if (websocket) defaultWebSocketPayload(config) else ""
-            }
             val baseIn = socket.getInputStream()
             val baseOut = socket.getOutputStream()
+            val proxy = config.proxyEndpoint
+
+            if (proxy != null) {
+                // The TCP (and optional TLS) connection went to the proxy.
+                // Open a CONNECT tunnel to the SSH server first; a custom
+                // payload doubles as the CONNECT request (HTTP Custom /
+                // injector style), otherwise generate a plain CONNECT.
+                val connectRequest = if (config.payload.isNotBlank()) {
+                    renderPayload(config.payload, config)
+                } else {
+                    generatedConnectPayload(config)
+                }
+                socket.soTimeout = CONNECT_TIMEOUT_MS
+                try {
+                    baseOut.write(connectRequest.toByteArray(Charsets.UTF_8))
+                    baseOut.flush()
+                    Timber.d("SSH proxy CONNECT sent to ${config.address}:${config.port} via $proxy")
+                    val pushback = PushbackInputStream(baseIn, 8192)
+                    val connectInfo = readHttpResponses(pushback)
+                    if (connectInfo.status !in 200..299) {
+                        throw IOException(
+                            "SSH proxy CONNECT failed " +
+                                "(${connectInfo.statusLine.ifBlank { "no HTTP response" }})"
+                        )
+                    }
+                    if (!websocket) return pushback to baseOut
+
+                    // WebSocket upgrade inside the CONNECT tunnel. The
+                    // payload was already spent as CONNECT, so the upgrade
+                    // request is always generated here.
+                    val upgrade = defaultWebSocketPayload(config, wsPathOverride, wsHostOverride)
+                    baseOut.write(upgrade.toByteArray(Charsets.UTF_8))
+                    baseOut.flush()
+                    val wsInfo = readHttpResponses(pushback)
+                    if (wsInfo.status == 101) {
+                        return wsStreams(socket, pushback, baseOut)
+                    }
+                    if (wsInfo.status in redirectCodes && wsInfo.location != null) {
+                        throw RedirectSignal(wsInfo.location, wsInfo.statusLine)
+                    }
+                    throw IOException(
+                        "SSH WebSocket upgrade failed " +
+                            "(${wsInfo.statusLine.ifBlank { "no HTTP response" }})"
+                    )
+                } finally {
+                    runCatching { socket.soTimeout = 0 }
+                }
+            }
+
+            val template = config.payload.ifBlank {
+                if (websocket) defaultWebSocketPayload(config, wsPathOverride, wsHostOverride) else ""
+            }
             if (template.isBlank()) return baseIn to baseOut
 
-            val rendered = renderPayload(template, config)
+            var rendered = renderPayload(template, config)
+            if (config.payload.isNotBlank()) {
+                rendered = applyRedirectOverrides(rendered, wsPathOverride, wsHostOverride)
+            }
             socket.soTimeout = CONNECT_TIMEOUT_MS
             try {
                 baseOut.write(rendered.toByteArray(Charsets.UTF_8))
@@ -599,52 +786,164 @@ object SshCoreManager {
                 Timber.d("SSH payload sent (${rendered.length} bytes, websocket=$websocket)")
 
                 val pushback = PushbackInputStream(baseIn, 8192)
-                var status = -1
-                var statusLine = ""
-                var responses = 0
-                while (responses < 4) {
-                    val peek = ByteArray(5)
-                    var read = 0
-                    while (read < peek.size) {
-                        val n = pushback.read(peek, read, peek.size - read)
-                        if (n == -1) break
-                        read += n
+                val info = readHttpResponses(pushback)
+                Timber.d("SSH payload response: ${info.statusLine}")
+
+                if (websocket) {
+                    if (info.status == 101) {
+                        return wsStreams(socket, pushback, baseOut)
                     }
-                    if (read == 0) break
-                    val prefix = String(peek, 0, read, Charsets.UTF_8)
-                    pushback.unread(peek, 0, read)
-                    if (!prefix.startsWith("HTTP/")) break
-
-                    val header = readResponseHeaderBlock(pushback) ?: break
-                    val text = String(header, Charsets.UTF_8)
-                    statusLine = text.lineSequence().firstOrNull().orEmpty()
-                    status = statusLine.split(' ').getOrNull(1)?.toIntOrNull() ?: -1
-                    responses++
-                    Timber.d("SSH payload response: $statusLine")
-                    if (status == 101) break
-                    // Pipelined dummy request in the payload (e.g. CF-RAY
-                    // trick): another HTTP response may follow before the
-                    // upgraded stream starts.
-                }
-
-                if (websocket && status != 101) {
+                    if (info.status in redirectCodes && info.location != null) {
+                        throw RedirectSignal(info.location, info.statusLine)
+                    }
                     throw IOException(
-                        "SSH WebSocket upgrade failed (${statusLine.ifBlank { "no HTTP response" }})"
+                        "SSH WebSocket upgrade failed " +
+                            "(${info.statusLine.ifBlank { "no HTTP response" }})"
                     )
                 }
 
-                return if (websocket) {
-                    val wsOut = WebSocketOutputStream(baseOut)
-                    val wsIn = WebSocketInputStream(pushback) { ping ->
-                        wsOut.sendControlFrame(0xA, ping)
-                    }
-                    wsIn to wsOut
-                } else {
-                    pushback to baseOut
+                // Raw payload upgrade: any response followed by a live
+                // stream is fine. A redirect that closes the connection is
+                // worth one reconnect attempt to the new location.
+                if (info.status in redirectCodes && info.location != null && info.endedCleanly) {
+                    throw RedirectSignal(info.location, info.statusLine)
                 }
+                return pushback to baseOut
             } finally {
                 runCatching { socket.soTimeout = 0 }
             }
+        }
+
+        /**
+         * On a redirect retry with a custom payload, rewrite the request
+         * line path and the first Host header to the redirect target.
+         */
+        private fun applyRedirectOverrides(
+            rendered: String,
+            wsPathOverride: String?,
+            wsHostOverride: String?
+        ): String {
+            var out = rendered
+            val path = wsPathOverride?.takeIf { it.isNotBlank() }
+            val host = wsHostOverride?.takeIf { it.isNotBlank() }
+            if (path == null && host == null) return out
+
+            if (path != null) {
+                val lineEnd = out.indexOf('\n')
+                if (lineEnd >= 0) {
+                    val firstLine = out.substring(0, lineEnd).trimEnd('\r')
+                    val parts = firstLine.split(' ').toMutableList()
+                    if (parts.size >= 2) {
+                        parts[1] = path
+                        val restStart = if (lineEnd > 0 && out[lineEnd - 1] == '\r') {
+                            lineEnd - 1
+                        } else {
+                            lineEnd
+                        }
+                        out = parts.joinToString(" ") + out.substring(restStart)
+                    }
+                }
+            }
+            if (host != null) {
+                val lines = out.split("\r\n")
+                val hostIndex = lines.indexOfFirst {
+                    it.startsWith("Host:", ignoreCase = true)
+                }
+                if (hostIndex >= 0) {
+                    val rebuilt = lines.toMutableList()
+                    rebuilt[hostIndex] = "Host: $host"
+                    out = rebuilt.joinToString("\r\n")
+                }
+            }
+            return out
+        }
+
+        /**
+         * SSH-over-WebSocket injector servers (ws-epro style, as used by
+         * HTTP Custom) answer the upgrade with 101 and then speak raw SSH
+         * on the same TCP stream -- there is no RFC 6455 framing, and
+         * feeding the raw banner into a frame parser garbles the stream
+         * so JSch never connects. Genuine WebSocket servers frame every
+         * message. Peek at the first bytes (an SSH server speaks first)
+         * and only use framing when the bytes really look like a frame.
+         */
+        private fun wsStreams(
+            socket: Socket,
+            pushback: PushbackInputStream,
+            baseOut: OutputStream
+        ): Pair<InputStream, OutputStream> {
+            val peek = ByteArray(4)
+            var read = 0
+            try {
+                socket.soTimeout = 3_000
+                while (read < peek.size) {
+                    val n = pushback.read(peek, read, peek.size - read)
+                    if (n == -1) break
+                    read += n
+                }
+            } catch (e: SocketTimeoutException) {
+                // Server waits for the client banner: raw stream.
+            } finally {
+                runCatching { socket.soTimeout = CONNECT_TIMEOUT_MS }
+            }
+            if (read > 0) pushback.unread(peek, 0, read)
+            val first = if (read > 0) peek[0].toInt() and 0xFF else -1
+            val framed = first in setOf(0x80, 0x81, 0x82, 0x88, 0x89, 0x8A)
+            Timber.d("SSH WS upgrade ok, framed=$framed firstByte=$first")
+            if (!framed) return pushback to baseOut
+            val wsOut = WebSocketOutputStream(baseOut)
+            val wsIn = WebSocketInputStream(pushback) { ping ->
+                wsOut.sendControlFrame(0xA, ping)
+            }
+            return wsIn to wsOut
+        }
+
+        private fun readHttpResponses(pushback: PushbackInputStream): HttpResponseInfo {
+            var status = -1
+            var statusLine = ""
+            var location: String? = null
+            var endedCleanly = false
+            var responses = 0
+            while (responses < 4) {
+                val peek = ByteArray(5)
+                var read = 0
+                var hitEof = false
+                while (read < peek.size) {
+                    val n = pushback.read(peek, read, peek.size - read)
+                    if (n == -1) {
+                        hitEof = true
+                        break
+                    }
+                    read += n
+                }
+                if (read == 0) {
+                    endedCleanly = hitEof
+                    break
+                }
+                val prefix = String(peek, 0, read, Charsets.UTF_8)
+                pushback.unread(peek, 0, read)
+                if (!prefix.startsWith("HTTP/")) break
+
+                val header = readResponseHeaderBlock(pushback)
+                if (header == null) {
+                    endedCleanly = true
+                    break
+                }
+                val text = String(header, Charsets.UTF_8)
+                statusLine = text.lineSequence().firstOrNull().orEmpty()
+                status = statusLine.split(' ').getOrNull(1)?.toIntOrNull() ?: -1
+                location = text.lineSequence()
+                    .firstOrNull { it.startsWith("Location:", ignoreCase = true) }
+                    ?.substringAfter(':')
+                    ?.trim()
+                responses++
+                Timber.d("SSH payload response: $statusLine")
+                if (status == 101) break
+                // Pipelined dummy request in the payload (e.g. CF-RAY
+                // trick): another HTTP response may follow before the
+                // upgraded stream starts.
+            }
+            return HttpResponseInfo(status, statusLine, location, endedCleanly)
         }
 
         private fun readResponseHeaderBlock(input: PushbackInputStream): ByteArray? {
@@ -698,6 +997,61 @@ object SshCoreManager {
         override fun getPort(): Int = underlying.port
 
         override fun getLocalPort(): Int = underlying.localPort
+
+        override fun setTcpNoDelay(on: Boolean) {
+            runCatching { underlying.tcpNoDelay = on }
+        }
+
+        override fun getTcpNoDelay(): Boolean =
+            runCatching { underlying.tcpNoDelay }.getOrDefault(true)
+
+        override fun setKeepAlive(on: Boolean) {
+            runCatching { underlying.keepAlive = on }
+        }
+
+        override fun getKeepAlive(): Boolean =
+            runCatching { underlying.keepAlive }.getOrDefault(false)
+
+        override fun setReuseAddress(on: Boolean) {
+            runCatching { underlying.reuseAddress = on }
+        }
+
+        override fun getReuseAddress(): Boolean =
+            runCatching { underlying.reuseAddress }.getOrDefault(false)
+
+        override fun shutdownInput() {
+            runCatching { underlying.shutdownInput() }
+        }
+
+        override fun shutdownOutput() {
+            runCatching { underlying.shutdownOutput() }
+        }
+
+        override fun isInputShutdown(): Boolean = underlying.isInputShutdown
+
+        override fun isOutputShutdown(): Boolean = underlying.isOutputShutdown
+
+        override fun isBound(): Boolean = underlying.isBound
+
+        override fun getLocalSocketAddress(): SocketAddress? =
+            underlying.localSocketAddress
+
+        override fun getRemoteSocketAddress(): SocketAddress? =
+            underlying.remoteSocketAddress
+
+        override fun setReceiveBufferSize(size: Int) {
+            runCatching { underlying.receiveBufferSize = size }
+        }
+
+        override fun getReceiveBufferSize(): Int =
+            runCatching { underlying.receiveBufferSize }.getOrDefault(0)
+
+        override fun setSendBufferSize(size: Int) {
+            runCatching { underlying.sendBufferSize = size }
+        }
+
+        override fun getSendBufferSize(): Int =
+            runCatching { underlying.sendBufferSize }.getOrDefault(0)
     }
 
     /** Client-side WebSocket framing (masked binary frames) over the socket. */

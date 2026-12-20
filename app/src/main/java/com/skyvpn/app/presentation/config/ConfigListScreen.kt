@@ -844,6 +844,8 @@ private fun ConfigFormDialog(
     var slowdnsKey by remember(initial?.id) { mutableStateOf(initial?.slowdnsKey.orEmpty()) }
     var payload by remember(initial?.id) { mutableStateOf(initial?.payload.orEmpty()) }
     var usePayload by remember(initial?.id) { mutableStateOf(initial?.payload?.isNotBlank() == true) }
+    var proxy by remember(initial?.id) { mutableStateOf(initial?.proxyHost.orEmpty()) }
+    var useProxy by remember(initial?.id) { mutableStateOf(initial?.proxyHost?.isNotBlank() == true) }
     var useSlowDns by remember(initial?.id) { mutableStateOf(initial?.hasSlowDns == true) }
     var isLocked by remember(initial?.id) { mutableStateOf(initial?.isLocked == true) }
 
@@ -1045,6 +1047,23 @@ private fun ConfigFormDialog(
                         ) {
                             security = SecurityType.TLS
                         }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Pakai Proxy")
+                        Switch(checked = useProxy, onCheckedChange = { useProxy = it })
+                    }
+                    if (useProxy) {
+                        OutlinedTextField(
+                            value = proxy,
+                            onValueChange = { proxy = it.trim() },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            label = { Text("Proxy host:port (cth: 203.0.113.10:8080)") }
+                        )
                     }
                     if (security == SecurityType.TLS) {
                         OutlinedTextField(
@@ -1269,6 +1288,11 @@ private fun ConfigFormDialog(
                     } else {
                         payload.trim()
                     }
+                    val savedProxy = if (protocol == VPNProtocol.SSH) {
+                        if (useProxy) proxy.trim() else ""
+                    } else {
+                        proxy.trim()
+                    }
                     onSave(
                         VPNConfig(
                             id = initial?.id ?: 0,
@@ -1283,6 +1307,7 @@ private fun ConfigFormDialog(
                             password = password.trim(),
                             method = method.trim(),
                             payload = savedPayload,
+                            proxyHost = savedProxy,
                             transportType = transportType,
                             security = security,
                             host = host.trim(),

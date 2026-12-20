@@ -40,6 +40,7 @@ data class VPNConfig(
     val password: String = "",
     val method: String = "",
     val payload: String = "",
+    val proxyHost: String = "",
     val rawConfig: String = "",
     val isLocked: Boolean = false,
     val lockPassword: String = "",
@@ -63,6 +64,20 @@ data class VPNConfig(
 
     val isSsh: Boolean
         get() = protocol == VPNProtocol.SSH
+
+    /** Parsed `proxyHost` in `host:port` form, or null when unset/invalid. */
+    val proxyEndpoint: Pair<String, Int>?
+        get() {
+            if (proxyHost.isBlank()) return null
+            val trimmed = proxyHost.trim()
+            val colon = trimmed.lastIndexOf(':')
+            if (colon <= 0) return null
+            val proxyPort = trimmed.substring(colon + 1).toIntOrNull() ?: return null
+            if (proxyPort !in 1..65535) return null
+            val host = trimmed.substring(0, colon).trim()
+            if (host.isBlank()) return null
+            return host to proxyPort
+        }
 }
 
 data class ServerInfo(

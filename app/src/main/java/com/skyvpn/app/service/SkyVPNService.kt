@@ -687,6 +687,8 @@ class SkyVPNService : VpnService() {
             com.skyvpn.app.domain.model.VPNProtocol.SSH -> when {
                 username.isBlank() -> "Config SSH username is empty"
                 password.isBlank() -> "Config SSH password is empty"
+                proxyHost.isNotBlank() && proxyEndpoint == null ->
+                    "Config SSH proxy must be host:port"
                 security == com.skyvpn.app.domain.model.SecurityType.REALITY ->
                     "Config SSH security must be NONE or TLS"
                 transportType != com.skyvpn.app.domain.model.TransportType.TCP &&
