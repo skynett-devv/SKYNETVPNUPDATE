@@ -1104,7 +1104,7 @@ private fun ConfigFormDialog(
                             onValueChange = { payload = it },
                             modifier = Modifier.fillMaxWidth(),
                             minLines = 3,
-                            label = { Text("Payload: [host] [port] [sni] [crlf]") }
+                            label = { Text("Payload: [host] [port] [sni] [protocol] [ua] [crlf]") }
                         )
                     }
                     Text(

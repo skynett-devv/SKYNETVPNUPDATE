@@ -530,7 +530,22 @@ object SshCoreManager {
             .replace("[host]", config.host.ifBlank { sni })
             .replace("[port]", config.port.toString())
             .replace("[sni]", sni)
-            .replace("[protocol]", protocol)
+            // [protocol] punya dua arti di HTTP Custom: skema sebelum
+            // "://" ("GET [protocol]://[host]/ HTTP/1.1") dan versi HTTP
+            // di akhir request line ("PATCH /ssh-ws [protocol]").
+            // Yang kedua dulu selalu salah dirender jadi "http",
+            // sehingga request line-nya invalid (Cloudflare balas 400).
+            .replace("[protocol]://", "$protocol://")
+            .replace("[protocol]", "HTTP/1.1")
+            .replace(
+                "[ua]",
+                "Mozilla/5.0 (Linux; Android 10; SM-G981B) AppleWebKit/537.36 " +
+                    "(KHTML, like Gecko) Chrome/80.0.3987.132 Mobile Safari/537.36"
+            )
+            // [split] HTTP Custom memisahkan bagian payload yang dikirim
+            // satu per satu; di sini semua bagian dikirim sekali jalan
+            // (pipelined), yang didukung server depan Cloudflare/nginx.
+            .replace("[split]", "")
             .replace("[crlf]", "\r\n")
             .replace("[lf]", "\n")
     }
@@ -736,7 +751,21 @@ object SshCoreManager {
                     baseOut.flush()
                     Timber.d("SSH proxy CONNECT sent to ${config.address}:${config.port} via $proxy")
                     val pushback = PushbackInputStream(baseIn, 8192)
-                    val connectInfo = readHttpResponses(pushback)
+                    val connectInfo = readHttpResponses(
+                        pushback,
+                        if (config.payload.isNotBlank()) {
+                            payloadMethods(connectRequest)
+                        } else {
+                            listOf("CONNECT")
+                        }
+                    )
+                    if (connectInfo.status == 101) {
+                        // Payload-nya sendiri yang upgrade WebSocket
+                        // (gaya HTTP Custom: dummy request + PATCH/GET
+                        // upgrade dipipelined ke server depan), bukan
+                        // CONNECT. Stream ini sudah jadi tunnel SSH.
+                        return wsStreams(socket, pushback, baseOut)
+                    }
                     if (connectInfo.status !in 200..299) {
                         if (connectInfo.status in redirectCodes &&
                             !connectInfo.location.isNullOrBlank()
@@ -766,7 +795,7 @@ object SshCoreManager {
                     val upgrade = defaultWebSocketPayload(config, wsPathOverride, wsHostOverride)
                     baseOut.write(upgrade.toByteArray(Charsets.UTF_8))
                     baseOut.flush()
-                    val wsInfo = readHttpResponses(pushback)
+                    val wsInfo = readHttpResponses(pushback, listOf("GET"))
                     if (wsInfo.status == 101) {
                         return wsStreams(socket, pushback, baseOut)
                     }
@@ -798,7 +827,7 @@ object SshCoreManager {
                 Timber.d("SSH payload sent (${rendered.length} bytes, websocket=$websocket)")
 
                 val pushback = PushbackInputStream(baseIn, 8192)
-                val info = readHttpResponses(pushback)
+                val info = readHttpResponses(pushback, payloadMethods(rendered))
                 Timber.d("SSH payload response: ${info.statusLine}")
 
                 if (websocket) {
@@ -916,13 +945,146 @@ object SshCoreManager {
             return wsIn to wsOut
         }
 
-        private fun readHttpResponses(pushback: PushbackInputStream): HttpResponseInfo {
+        /** Metode HTTP dari tiap request dalam payload yang sudah dirender. */
+        private fun payloadMethods(rendered: String): List<String> =
+            rendered.split("\r\n\r\n", "\n\n")
+                .mapNotNull { block ->
+                    block.lineSequence().firstOrNull()
+                        ?.trim()?.substringBefore(' ')?.uppercase()
+                        ?.takeIf { it.isNotBlank() }
+                }
+
+        /**
+         * Menunggu apakah respons pipelined berikutnya sudah tiba.
+         * Payload HTTP Custom sering berisi dummy request + request asli
+         * dalam satu kali kirim, jadi respons keduanya menyusul langsung
+         * di stream yang sama. Tanpa ini, respons 301 dummy (mis. bug
+         * host edukasi) disalahartikan sebagai redirect terminal.
+         * Batas tunggu mencegah hang 30 dtk pada redirect beneran
+         * (satu request, keep-alive, tidak ada respons lanjutan).
+         */
+        private fun awaitPipelinedData(pushback: PushbackInputStream): Boolean {
+            val deadlineMs = System.currentTimeMillis() + 1_200
+            while (System.currentTimeMillis() < deadlineMs) {
+                if (runCatching { pushback.available() }.getOrDefault(0) > 0) return true
+                Thread.sleep(25)
+            }
+            return runCatching { pushback.available() }.getOrDefault(0) > 0
+        }
+
+        private fun readAsciiLine(input: PushbackInputStream): String? {
+            val out = ByteArrayOutputStream()
+            while (true) {
+                val b = input.read()
+                if (b == -1) return if (out.size() == 0) null else out.toString(Charsets.UTF_8.name())
+                if (b == '\n'.code) {
+                    return out.toString(Charsets.UTF_8.name()).trimEnd('\r')
+                }
+                out.write(b)
+                if (out.size() > MAX_HTTP_HEADER_BYTES) return null
+            }
+        }
+
+        private fun discardBytes(input: PushbackInputStream, count: Long): Boolean {
+            var remaining = count
+            val buffer = ByteArray(8192)
+            while (remaining > 0) {
+                val n = input.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
+                if (n == -1) return false
+                remaining -= n
+            }
+            return true
+        }
+
+        /**
+         * Memakan body satu respons HTTP agar respons pipelined berikutnya
+         * bisa dibaca. Mengembalikan false bila body tidak bisa dihabiskan
+         * (stream dianggap selesai di respons ini).
+         */
+        private fun consumeResponseBody(
+            pushback: PushbackInputStream,
+            headerText: String,
+            requestMethod: String?,
+            status: Int
+        ): Boolean {
+            // Respons HEAD dan kode tanpa body tidak punya body, walau
+            // header Content-Length-nya terisi.
+            if (requestMethod.equals("HEAD", ignoreCase = true)) return true
+            if (status in 100..199 || status == 204 || status == 304) return true
+            // Kepala tunnel CONNECT 2xx: byte berikutnya adalah data
+            // tunnel, bukan body HTTP.
+            if (requestMethod.equals("CONNECT", ignoreCase = true) && status in 200..299) {
+                return true
+            }
+            val headers = headerText.lineSequence()
+                .filter { ':' in it }
+                .associate {
+                    it.substringBefore(':').trim().lowercase() to
+                        it.substringAfter(':').trim().lowercase()
+                }
+            val maxBodyBytes = 1_000_000L
+            return when {
+                headers["transfer-encoding"]?.contains("chunked") == true -> {
+                    var done = false
+                    while (!done) {
+                        val sizeLine = readAsciiLine(pushback) ?: return false
+                        val size = sizeLine.substringBefore(';').trim()
+                            .toLongOrNull(16) ?: return false
+                        if (size == 0L) {
+                            // Trailers sampai baris kosong.
+                            while (true) {
+                                val trailer = readAsciiLine(pushback) ?: return false
+                                if (trailer.isEmpty()) break
+                            }
+                            done = true
+                        } else {
+                            if (size > maxBodyBytes) return false
+                            if (!discardBytes(pushback, size)) return false
+                            if (readAsciiLine(pushback) == null) return false
+                        }
+                    }
+                    true
+                }
+                headers["content-length"] != null -> {
+                    val length = headers["content-length"]?.toLongOrNull() ?: return false
+                    if (length > maxBodyBytes) return false
+                    discardBytes(pushback, length)
+                }
+                headers["connection"]?.contains("close") == true -> {
+                    var total = 0L
+                    val buffer = ByteArray(8192)
+                    while (total <= maxBodyBytes) {
+                        val n = pushback.read(buffer)
+                        if (n == -1) return true
+                        total += n
+                    }
+                    false
+                }
+                else -> true
+            }
+        }
+
+        private fun readHttpResponses(
+            pushback: PushbackInputStream,
+            requestMethods: List<String> = emptyList()
+        ): HttpResponseInfo {
             var status = -1
             var statusLine = ""
             var location: String? = null
             var endedCleanly = false
             var responses = 0
             while (responses < 4) {
+                if (responses > 0) {
+                    // Respons lanjutan hanya bila payload memang berisi
+                    // lebih dari satu request dan jawabannya tiba cepat.
+                    // Tidak ada data = respons terakhir yang berdiri
+                    // (redirect terminal ditangani pemanggil), jangan
+                    // sampai menggantung sampai socket timeout.
+                    if (!awaitPipelinedData(pushback)) {
+                        endedCleanly = status in redirectCodes
+                        break
+                    }
+                }
                 val peek = ByteArray(5)
                 var read = 0
                 var hitEof = false
@@ -957,13 +1119,18 @@ object SshCoreManager {
                 responses++
                 Timber.d("SSH payload response: $statusLine")
                 if (status == 101) break
-                // Redirect is terminal here: caller reconnects to Location.
-                // Waiting for a pipelined response would block on keep-alive
-                // 301s with an empty body until the socket times out.
-                if (status in redirectCodes) break
-                // Pipelined dummy request in the payload (e.g. CF-RAY
-                // trick): another HTTP response may follow before the
-                // upgraded stream starts.
+                // Habiskan body respons ini (mis. 301 dummy bug host)
+                // lalu loop atas memutuskan apakah ada respons
+                // pipelined berikutnya di stream yang sama.
+                if (!consumeResponseBody(
+                        pushback,
+                        text,
+                        requestMethods.getOrNull(responses - 1),
+                        status
+                    )
+                ) {
+                    break
+                }
             }
             return HttpResponseInfo(status, statusLine, location, endedCleanly)
         }
