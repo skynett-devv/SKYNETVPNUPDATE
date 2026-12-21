@@ -574,28 +574,13 @@ object SshCoreManager {
 
         override fun createSocket(host: String, port: Int): Socket {
             val proxy = config.proxyEndpoint
-            if (proxy != null) {
-                // Redirect following is not attempted through a CONNECT
-                // proxy; surface the redirect in the error instead.
-                return try {
-                    attemptConnect(
-                        endpointHost = proxy.first,
-                        endpointPort = proxy.second,
-                        useTls = config.security == SecurityType.TLS,
-                        sniOverride = null,
-                        wsPathOverride = null,
-                        wsHostOverride = null
-                    )
-                } catch (e: RedirectSignal) {
-                    throw IOException(
-                        "SSH upgrade redirected (${e.message}) to ${e.location}",
-                        e
-                    )
-                }
-            }
-
-            var endpointHost = host
-            var endpointPort = port
+            // Mode proxy dulu langsung gagal pada 301/302 dari server depan
+            // (nginx/Cloudflare "Always HTTPS": CONNECT plain HTTP dibalas
+            // 301 ke https://...). Ikuti redirect itu sama seperti mode
+            // langsung: sambung ulang ke Location (TLS bila https), lalu
+            // CONNECT/payload dikirim ulang di koneksi baru.
+            var endpointHost = proxy?.first ?: host
+            var endpointPort = proxy?.second ?: port
             var useTls = config.security == SecurityType.TLS
             var sniOverride: String? = null
             var wsPathOverride: String? = null
@@ -614,17 +599,22 @@ object SshCoreManager {
                 } catch (e: RedirectSignal) {
                     if (++redirects > 3) {
                         throw IOException(
-                            "SSH WebSocket upgrade redirect loop (${e.message})",
+                            "SSH upgrade redirect loop (${e.message}) " +
+                                "last Location: ${e.location} via $endpointHost:$endpointPort",
                             e
                         )
                     }
-                    val location = runCatching { URI(e.location) }.getOrNull()
+                    val location = runCatching { URI(e.location.trim()) }.getOrNull()
                         ?: throw IOException("Invalid redirect Location: ${e.location}", e)
                     val scheme = location.scheme?.lowercase()
                     if (!location.host.isNullOrBlank()) {
                         endpointHost = location.host
                         endpointPort = location.port.takeIf { it > 0 }
-                            ?: if (scheme == "https") 443 else 80
+                            ?: when (scheme) {
+                                "https" -> 443
+                                "http" -> 80
+                                else -> endpointPort
+                            }
                         sniOverride = location.host
                         wsHostOverride = location.host
                     }
@@ -639,7 +629,10 @@ object SshCoreManager {
                     if (!newPath.isNullOrBlank()) {
                         wsPathOverride = newPath
                     }
-                    Timber.w("SSH upgrade redirect: ${e.message} -> ${e.location}")
+                    Timber.w(
+                        "SSH upgrade redirect: ${e.message} -> ${e.location} " +
+                            "(viaProxy=${proxy != null}, endpoint=$endpointHost:$endpointPort, tls=$useTls)"
+                    )
                 }
             }
         }
@@ -729,7 +722,11 @@ object SshCoreManager {
                 // payload doubles as the CONNECT request (HTTP Custom /
                 // injector style), otherwise generate a plain CONNECT.
                 val connectRequest = if (config.payload.isNotBlank()) {
-                    renderPayload(config.payload, config)
+                    applyRedirectOverrides(
+                        renderPayload(config.payload, config),
+                        wsPathOverride,
+                        wsHostOverride
+                    )
                 } else {
                     generatedConnectPayload(config)
                 }
@@ -741,9 +738,24 @@ object SshCoreManager {
                     val pushback = PushbackInputStream(baseIn, 8192)
                     val connectInfo = readHttpResponses(pushback)
                     if (connectInfo.status !in 200..299) {
+                        if (connectInfo.status in redirectCodes &&
+                            !connectInfo.location.isNullOrBlank()
+                        ) {
+                            // Front server menjawab CONNECT plain HTTP
+                            // dengan 301 ke https://...; createSocket()
+                            // mencoba ulang ke Location (TLS utk https).
+                            throw RedirectSignal(
+                                connectInfo.location,
+                                connectInfo.statusLine
+                            )
+                        }
+                        val locationHint = connectInfo.location
+                            ?.let { " Location: $it" }.orEmpty()
                         throw IOException(
                             "SSH proxy CONNECT failed " +
-                                "(${connectInfo.statusLine.ifBlank { "no HTTP response" }})"
+                                "(${connectInfo.statusLine.ifBlank { "no HTTP response" }})$locationHint " +
+                                "via proxy ${proxy.first}:${proxy.second} " +
+                                "to ${config.address}:${config.port}"
                         )
                     }
                     if (!websocket) return pushback to baseOut
@@ -827,6 +839,12 @@ object SshCoreManager {
             val path = wsPathOverride?.takeIf { it.isNotBlank() }
             val host = wsHostOverride?.takeIf { it.isNotBlank() }
             if (path == null && host == null) return out
+
+            // CONNECT membawa authority target, bukan path/Host: retry
+            // setelah redirect cukup mengganti endpoint/TLS di luarnya.
+            val firstToken = out.lineSequence().firstOrNull().orEmpty()
+                .trimEnd('\r').substringBefore(' ')
+            if (firstToken.equals("CONNECT", ignoreCase = true)) return out
 
             if (path != null) {
                 val lineEnd = out.indexOf('\n')
@@ -939,6 +957,10 @@ object SshCoreManager {
                 responses++
                 Timber.d("SSH payload response: $statusLine")
                 if (status == 101) break
+                // Redirect is terminal here: caller reconnects to Location.
+                // Waiting for a pipelined response would block on keep-alive
+                // 301s with an empty body until the socket times out.
+                if (status in redirectCodes) break
                 // Pipelined dummy request in the payload (e.g. CF-RAY
                 // trick): another HTTP response may follow before the
                 // upgraded stream starts.
