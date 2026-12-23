@@ -79,6 +79,18 @@ fun SettingsScreen(
                     onCheckedChange = { viewModel.updateAutoReconnect(it) }
                 )
                 SettingsSwitch(
+                    title = "Auto Ping di Log",
+                    subtitle = "Tulis hasil ping tiap 10 detik ke log saat terhubung",
+                    checked = settings.autoPingLog,
+                    onCheckedChange = { viewModel.updateAutoPingLog(it) }
+                )
+                SettingsSwitch(
+                    title = "Banner SSH di Log",
+                    subtitle = "Tampilkan banner server SSH di log seperti HTTP Custom",
+                    checked = settings.showSshBanner,
+                    onCheckedChange = { viewModel.updateShowSshBanner(it) }
+                )
+                SettingsSwitch(
                     title = "Kill Switch",
                     subtitle = "Block all traffic when VPN disconnects",
                     checked = settings.killSwitch,

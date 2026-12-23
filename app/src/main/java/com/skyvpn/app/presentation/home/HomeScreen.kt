@@ -115,7 +115,7 @@ fun HomeScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(paddingValues)
-                .padding(16.dp),
+                .padding(20.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             StatusCard(connectionState)
@@ -201,7 +201,7 @@ private fun StatusCard(state: ConnectionState) {
 
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(24.dp),
         colors = CardDefaults.cardColors(containerColor = bgColor)
     ) {
         Column(
@@ -306,7 +306,7 @@ private fun ConnectButton(
 
     Box(
         modifier = Modifier
-            .size(120.dp)
+            .size(156.dp)
             .background(bgColor, CircleShape)
             .clickable {
                 if (isConnected || isConnecting) onDisconnect() else if (hasConfig) onConnect()
@@ -334,7 +334,7 @@ private fun ConnectButton(
                     Icons.Default.Shield,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onPrimary,
-                    modifier = Modifier.size(40.dp)
+                    modifier = Modifier.size(52.dp)
                 )
                 Text(
                     text = when {

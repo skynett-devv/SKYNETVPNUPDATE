@@ -37,6 +37,8 @@ class SettingsRepositoryImpl @Inject constructor(
         val KILL_SWITCH = booleanPreferencesKey("kill_switch")
         val DARK_THEME = stringPreferencesKey("dark_theme")
         val LAST_CONFIG_ID = longPreferencesKey("last_config_id")
+        val AUTO_PING_LOG = booleanPreferencesKey("auto_ping_log")
+        val SHOW_SSH_BANNER = booleanPreferencesKey("show_ssh_banner")
     }
 
     override fun getSettings(): Flow<AppSettings> = dataStore.data.map { prefs ->
@@ -56,6 +58,8 @@ class SettingsRepositoryImpl @Inject constructor(
             perAppVPN = prefs[Keys.PER_APP_VPN] ?: false,
             selectedApps = prefs[Keys.SELECTED_APPS]?.toList() ?: emptyList(),
             killSwitch = prefs[Keys.KILL_SWITCH] ?: false,
+            autoPingLog = prefs[Keys.AUTO_PING_LOG] ?: true,
+            showSshBanner = prefs[Keys.SHOW_SSH_BANNER] ?: true,
             isDarkTheme = prefs[Keys.DARK_THEME]?.let {
                 when (it) { "true" -> true; "false" -> false; else -> null }
             },
@@ -80,6 +84,8 @@ class SettingsRepositoryImpl @Inject constructor(
             prefs[Keys.PER_APP_VPN] = settings.perAppVPN
             prefs[Keys.SELECTED_APPS] = settings.selectedApps.toSet()
             prefs[Keys.KILL_SWITCH] = settings.killSwitch
+            prefs[Keys.AUTO_PING_LOG] = settings.autoPingLog
+            prefs[Keys.SHOW_SSH_BANNER] = settings.showSshBanner
             prefs[Keys.DARK_THEME] = settings.isDarkTheme?.toString() ?: "system"
             prefs[Keys.LAST_CONFIG_ID] = settings.lastUsedConfigId
         }
@@ -189,5 +195,13 @@ class SettingsRepositoryImpl @Inject constructor(
 
     override suspend fun setEnableFakeDNS(enabled: Boolean) {
         dataStore.edit { it[Keys.ENABLE_FAKE_DNS] = enabled }
+    }
+
+    override suspend fun setAutoPingLog(enabled: Boolean) {
+        dataStore.edit { it[Keys.AUTO_PING_LOG] = enabled }
+    }
+
+    override suspend fun setShowSshBanner(enabled: Boolean) {
+        dataStore.edit { it[Keys.SHOW_SSH_BANNER] = enabled }
     }
 }

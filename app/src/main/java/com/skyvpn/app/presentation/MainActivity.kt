@@ -43,10 +43,16 @@ import com.skyvpn.app.presentation.theme.SkyVPNTheme
 import com.skyvpn.app.service.SkyVPNService
 import com.skyvpn.app.util.AppUpdateChecker
 import com.skyvpn.app.util.AppUpdateInfo
+import com.skyvpn.app.domain.usecase.ImportConfigUseCase
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
+import javax.inject.Inject
 import dagger.hilt.android.AndroidEntryPoint
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
+
+    @Inject lateinit var importConfigUseCase: ImportConfigUseCase
 
     private var pendingConnectConfigId: Long? = null
 
@@ -67,6 +73,10 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
+        handleImportIntent(intent)
+        if (!com.skyvpn.app.util.BatteryOptimizationHelper.isIgnoring(this)) {
+            runCatching { startActivity(com.skyvpn.app.util.BatteryOptimizationHelper.requestIntent(this)) }
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
         }
@@ -193,6 +203,33 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleImportIntent(intent)
+    }
+
+    /** Deep-link skynetvpn://import?config=... dan buka file config .json/.txt */
+    private fun handleImportIntent(intent: Intent?) {
+        val data = intent?.data ?: return
+        lifecycleScope.launch {
+            val raw = when {
+                data.scheme == "skynetvpn" || data.scheme == "1ftunnel" ->
+                    data.getQueryParameter("config") ?: data.getQueryParameter("url") ?: ""
+                else -> runCatching {
+                    contentResolver.openInputStream(data)?.bufferedReader()?.readText() ?: ""
+                }.getOrDefault("")
+            }
+            if (raw.isBlank()) return@launch
+            val result = importConfigUseCase.importMultiple(raw)
+            val msg = result.fold(
+                onSuccess = { if (it > 0) "Berhasil import $it config" else "Config tidak dikenali" },
+                onFailure = { "Gagal import config: ${it.message}" }
+            )
+            Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
         }
     }
 

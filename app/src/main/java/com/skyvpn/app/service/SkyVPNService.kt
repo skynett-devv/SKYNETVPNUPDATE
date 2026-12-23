@@ -64,6 +64,7 @@ class SkyVPNService : VpnService() {
     private var connectJob: Job? = null
     private var statsJob: Job? = null
     private var coreWatchJob: Job? = null
+    private var autoPingJob: Job? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var currentConfigId: Long = -1
     private var statsBaseRx: Long = 0
@@ -228,9 +229,7 @@ class SkyVPNService : VpnService() {
         val isSsh = config.isSsh
 
         var effectiveConfig = config
-        if (config.hasSlowDns && isSsh) {
-            addLog(LogLevel.WARN, "SlowDNS", "SlowDNS fields diabaikan untuk protokol SSH")
-        } else if (config.hasSlowDns) {
+        if (config.hasSlowDns) {
             if (DnsttCoreManager.hasBinary()) {
                 val slowDnsStarted = DnsttCoreManager.start(
                     nsDomain = config.slowdnsNs,
@@ -257,7 +256,7 @@ class SkyVPNService : VpnService() {
                 "Connecting SSH to ${config.address}:${config.port} " +
                     "(${config.transportType.name} + ${config.security.name})..."
             )
-            val sshStarted = SshCoreManager.start(config)
+            val sshStarted = SshCoreManager.start(effectiveConfig)
             if (!sshStarted) {
                 val errorMessage = SshCoreManager.getLastError() ?: "Failed to start SSH core"
                 publishState(_connectionState.value.copy(
@@ -270,6 +269,17 @@ class SkyVPNService : VpnService() {
                 return
             }
             addLog(LogLevel.INFO, "SSH", "SSH connected, local SOCKS ${SshCoreManager.LOCAL_SOCKS_HOST}:${SshCoreManager.LOCAL_SOCKS_PORT}")
+            if (settings.showSshBanner) SshCoreManager.getServerBanner()?.let { raw ->
+                val bannerText = raw
+                    .replace(Regex("(?i)<br\\s*/?>"), "\n")
+                    .replace(Regex("<[^>]+>"), "")
+                    .replace("&nbsp;", " ").replace("&amp;", "&")
+                    .lines().map { it.trim() }.filter { it.isNotEmpty() }
+                    .joinToString("\n")
+                if (bannerText.isNotBlank()) {
+                    addLog(LogLevel.INFO, "Banner", bannerText)
+                }
+            }
         }
 
         val xrayConfig = if (isSsh) {
@@ -409,6 +419,7 @@ class SkyVPNService : VpnService() {
         reconnectManager.onConnectionEstablished()
         startStatsMonitoring()
         startCoreWatch()
+        if (settings.autoPingLog) startAutoPing(localSocksPort)
     }
 
     private suspend fun disconnect(stopSelfWhenDone: Boolean = false) {
@@ -500,11 +511,37 @@ class SkyVPNService : VpnService() {
         coreWatchJob = null
     }
 
+    /** Auto ping berkala: hasil ping tampil di log selama terhubung. */
+    private fun startAutoPing(socksPort: Int) {
+        autoPingJob?.cancel()
+        autoPingJob = launchSafely("auto-ping") {
+            while (true) {
+                delay(10000)
+                if (_connectionState.value.status != ConnectionStatus.CONNECTED) break
+                val result = checkUrlThroughLocalProxy(
+                    "https://connectivitycheck.gstatic.com/generate_204", socksPort
+                )
+                if (_connectionState.value.status != ConnectionStatus.CONNECTED) break
+                if (result.isConnected) {
+                    publishState(_connectionState.value.copy(ping = result.latencyMs))
+                    addLog(LogLevel.INFO, "AutoPing", "Ping: ${result.latencyMs} ms")
+                } else {
+                    addLog(LogLevel.WARN, "AutoPing", "Ping timeout / gagal: ${result.message}")
+                }
+            }
+        }
+    }
+
+    private fun stopAutoPing() {
+        autoPingJob?.cancel()
+        autoPingJob = null
+    }
+
     private suspend fun verifyConfigConnection(socksPort: Int = XrayCoreManager.LOCAL_SOCKS_PORT): ConnectionHealth {
         delay(800)
         val testUrls = listOf(
-            "http://connectivitycheck.gstatic.com/generate_204",
-            "http://cp.cloudflare.com/generate_204",
+            "https://connectivitycheck.gstatic.com/generate_204",
+            "https://cp.cloudflare.com/generate_204",
             "https://example.com"
         )
         var lastError = "Internet check failed"
@@ -627,6 +664,7 @@ class SkyVPNService : VpnService() {
     private fun cleanupVpnResources() {
         stopStatsMonitoring()
         stopCoreWatch()
+        stopAutoPing()
         reconnectManager.stopMonitoring()
         try {
             TUNManager.stop()

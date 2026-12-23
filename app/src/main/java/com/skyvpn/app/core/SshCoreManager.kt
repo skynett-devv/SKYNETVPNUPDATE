@@ -80,6 +80,12 @@ object SshCoreManager {
 
     private var lastError: String? = null
 
+    @Volatile
+    private var serverBanner: String? = null
+
+    /** Banner teks dari server SSH (seperti yang muncul di HTTP Custom). */
+    fun getServerBanner(): String? = serverBanner
+
     private val daemonThreadFactory = ThreadFactory { runnable ->
         Thread(runnable).apply { isDaemon = true }
     }
@@ -90,6 +96,7 @@ object SshCoreManager {
 
     fun start(config: VPNConfig): Boolean {
         stop()
+        serverBanner = null
         return try {
             val exec = Executors.newCachedThreadPool(daemonThreadFactory)
             executor = exec
@@ -143,7 +150,7 @@ object SshCoreManager {
             config.port
         )
         ses.setPassword(config.password)
-        ses.setUserInfo(PasswordUserInfo(config.password))
+        ses.setUserInfo(PasswordUserInfo(config.password) { msg -> if (!msg.isNullOrBlank()) serverBanner = msg })
         // HTTP Custom has no known-hosts prompt; accept any host key.
         ses.setConfig("StrictHostKeyChecking", "no")
         ses.setConfig("PreferredAuthentications", "password,keyboard-interactive")
@@ -183,7 +190,10 @@ object SshCoreManager {
      * keyboard-interactive auth is skipped entirely when the UserInfo
      * does not also implement UIKeyboardInteractive.
      */
-    private class PasswordUserInfo(private val password: String) : UserInfo, UIKeyboardInteractive {
+    private class PasswordUserInfo(
+        private val password: String,
+        private val onBanner: (String?) -> Unit = {}
+    ) : UserInfo, UIKeyboardInteractive {
         override fun getPassphrase(): String = ""
 
         override fun getPassword(): String = password
@@ -200,9 +210,15 @@ object SshCoreManager {
             instruction: String?,
             prompt: Array<out String>?,
             echo: BooleanArray?
-        ): Array<String> = Array(prompt?.size ?: 0) { password }
+        ): Array<String> {
+            // Sebagian server mengirim banner lewat instruction keyboard-interactive.
+            val banner = listOfNotNull(name, instruction)
+                .filter { it.isNotBlank() }.joinToString("\n")
+            if (banner.isNotBlank()) onBanner(banner)
+            return Array(prompt?.size ?: 0) { password }
+        }
 
-        override fun showMessage(message: String?) = Unit
+        override fun showMessage(message: String?) = onBanner(message)
     }
 
     fun stop() {

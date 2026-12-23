@@ -35,4 +35,6 @@ interface SettingsRepository {
     suspend fun setEnableUDP(enabled: Boolean)
     suspend fun setEnableTCP(enabled: Boolean)
     suspend fun setEnableFakeDNS(enabled: Boolean)
+    suspend fun setAutoPingLog(enabled: Boolean)
+    suspend fun setShowSshBanner(enabled: Boolean)
 }

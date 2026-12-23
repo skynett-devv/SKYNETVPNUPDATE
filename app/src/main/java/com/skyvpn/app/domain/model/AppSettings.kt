@@ -16,6 +16,8 @@ data class AppSettings(
     val perAppVPN: Boolean = false,
     val selectedApps: List<String> = emptyList(),
     val killSwitch: Boolean = false,
+    val autoPingLog: Boolean = true,
+    val showSshBanner: Boolean = true,
     val isDarkTheme: Boolean? = null,
     val lastUsedConfigId: Long = -1
 )

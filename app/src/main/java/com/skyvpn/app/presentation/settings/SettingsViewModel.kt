@@ -116,4 +116,16 @@ class SettingsViewModel @Inject constructor(
             settingsRepository.setEnableFakeDNS(enabled)
         }
     }
+
+    fun updateAutoPingLog(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setAutoPingLog(enabled)
+        }
+    }
+
+    fun updateShowSshBanner(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setShowSshBanner(enabled)
+        }
+    }
 }

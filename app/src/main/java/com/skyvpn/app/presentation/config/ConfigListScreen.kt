@@ -1107,6 +1107,44 @@ private fun ConfigFormDialog(
                             label = { Text("Payload: [host] [port] [sni] [protocol] [ua] [crlf]") }
                         )
                     }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text("SlowDNS SSH")
+                            Text(
+                                "SSH lewat DNS tunnel (dnstt)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                            )
+                        }
+                        Switch(checked = useSlowDns, onCheckedChange = { useSlowDns = it })
+                    }
+                    if (useSlowDns) {
+                        OutlinedTextField(
+                            value = slowdnsNs,
+                            onValueChange = { slowdnsNs = it.trim() },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            label = { Text("Host SlowDNS (ns-...)") },
+                            placeholder = { Text("ns-ilped.skynetvpnn.web.id") }
+                        )
+                        OutlinedTextField(
+                            value = slowdnsKey,
+                            onValueChange = { slowdnsKey = it.trim() },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            label = { Text("Public Key SlowDNS (64 hex)") }
+                        )
+                        Text(
+                            "Isi host dan public key dari akun SSH Anda. Saat SlowDNS aktif, SSH konek lewat DNS tunnel.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                        )
+                    }
+
                     Text(
                         text = "Port: SSH biasa 22/143, SSH SSL 443, WebSocket 80/8080. " +
                             "Akun format host:port@user:pass bisa ditempel lewat menu Import.",
