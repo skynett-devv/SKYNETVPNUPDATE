@@ -58,7 +58,7 @@ class SettingsRepositoryImpl @Inject constructor(
             perAppVPN = prefs[Keys.PER_APP_VPN] ?: false,
             selectedApps = prefs[Keys.SELECTED_APPS]?.toList() ?: emptyList(),
             killSwitch = prefs[Keys.KILL_SWITCH] ?: false,
-            autoPingLog = prefs[Keys.AUTO_PING_LOG] ?: true,
+            autoPingLog = prefs[Keys.AUTO_PING_LOG] ?: false,
             showSshBanner = prefs[Keys.SHOW_SSH_BANNER] ?: true,
             isDarkTheme = prefs[Keys.DARK_THEME]?.let {
                 when (it) { "true" -> true; "false" -> false; else -> null }

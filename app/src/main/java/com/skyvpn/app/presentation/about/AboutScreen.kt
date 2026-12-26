@@ -29,6 +29,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -37,6 +38,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import com.skyvpn.app.BuildConfig
 import com.skyvpn.app.util.AppUpdateChecker
+import kotlinx.coroutines.launch
 
 private const val AdminWhatsAppNumber = "082183496832"
 private const val AdminWhatsAppUrl = "https://wa.me/6282183496832"
@@ -45,6 +47,7 @@ private const val AdminWhatsAppUrl = "https://wa.me/6282183496832"
 @Composable
 fun AboutScreen(onNavigateBack: () -> Unit) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
 
     Scaffold(
         topBar = {
@@ -137,14 +140,23 @@ fun AboutScreen(onNavigateBack: () -> Unit) {
                         }
                     }
                     HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-                    ClickableAboutItem("Update Aplikasi", "Download versi terbaru") {
-                        val opened = AppUpdateChecker.openDownload(context)
-                        if (!opened) {
-                            Toast.makeText(
-                                context,
-                                "Tidak dapat membuka link update",
-                                Toast.LENGTH_SHORT
-                            ).show()
+                    ClickableAboutItem("Cek Update", "Periksa versi terbaru") {
+                        scope.launch {
+                            val update = AppUpdateChecker.checkForUpdate(context)
+                            if (update == null) {
+                                Toast.makeText(
+                                    context,
+                                    "Sudah versi terbaru (${BuildConfig.VERSION_NAME})",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            } else {
+                                Toast.makeText(
+                                    context,
+                                    "Update ${update.versionName} tersedia, membuka download",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                                AppUpdateChecker.openDownload(context, update.apkUrl)
+                            }
                         }
                     }
                 }

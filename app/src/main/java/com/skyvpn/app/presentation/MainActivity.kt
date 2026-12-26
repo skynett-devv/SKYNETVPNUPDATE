@@ -88,7 +88,7 @@ class MainActivity : ComponentActivity() {
                 var isUpdateDialogDismissed by remember { mutableStateOf(false) }
 
                 LaunchedEffect(Unit) {
-                    availableUpdate = AppUpdateChecker.checkForMondayUpdate(context)
+                    availableUpdate = AppUpdateChecker.checkForUpdate(context)
                 }
 
                 Surface(
@@ -171,7 +171,8 @@ class MainActivity : ComponentActivity() {
                             text = {
                                 Text(
                                     "${updateInfo.message}\n\n" +
-                                        "Versi terbaru: ${updateInfo.versionName}"
+                                        "Versi terbaru: ${updateInfo.versionName}\n\n" +
+                                        "Download lalu pasang menimpa aplikasi lama. Config dan setting tetap."
                                 )
                             },
                             confirmButton = {
