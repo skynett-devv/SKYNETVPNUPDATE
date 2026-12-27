@@ -385,7 +385,7 @@ class SkyVPNService : VpnService() {
         ))
         startForeground(SkyVPNApp.VPN_NOTIFICATION_ID, createNotification("Checking config connection..."))
 
-        val health = verifyConfigConnection(localSocksPort)
+        val health = verifyConfigConnection(localSocksPort, slowDns = config.hasSlowDns)
         if (health.wasCancelled) {
             cleanupVpnResources()
             publishState(ConnectionState())
@@ -537,8 +537,13 @@ class SkyVPNService : VpnService() {
         autoPingJob = null
     }
 
-    private suspend fun verifyConfigConnection(socksPort: Int = XrayCoreManager.LOCAL_SOCKS_PORT): ConnectionHealth {
-        delay(800)
+    private suspend fun verifyConfigConnection(
+        socksPort: Int = XrayCoreManager.LOCAL_SOCKS_PORT,
+        slowDns: Boolean = false
+    ): ConnectionHealth {
+        // Tunnel SlowDNS lambat membangun sesi (ping 700-3500ms): beri waktu
+        // lebih panjang supaya internet-check tidak timeout padahal konek.
+        delay(if (slowDns) 2500 else 800)
         val testUrls = listOf(
             "https://connectivitycheck.gstatic.com/generate_204",
             "https://cp.cloudflare.com/generate_204",
@@ -546,13 +551,13 @@ class SkyVPNService : VpnService() {
         )
         var lastError = "Internet check failed"
 
-        repeat(2) { attempt ->
+        repeat(if (slowDns) 3 else 2) { attempt ->
             for (url in testUrls) {
-                val result = checkUrlThroughLocalProxy(url, socksPort)
+                val result = checkUrlThroughLocalProxy(url, socksPort, slowDns)
                 if (result.isConnected) return result
                 lastError = result.message
             }
-            if (attempt < 1) delay(1000)
+            delay(if (slowDns) 2000 else 1000)
         }
 
         return ConnectionHealth(
@@ -562,7 +567,11 @@ class SkyVPNService : VpnService() {
         )
     }
 
-    private suspend fun checkUrlThroughLocalProxy(url: String, socksPort: Int): ConnectionHealth = withContext(Dispatchers.IO) {
+    private suspend fun checkUrlThroughLocalProxy(
+        url: String,
+        socksPort: Int,
+        slowDns: Boolean = false
+    ): ConnectionHealth = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
         // Probe through the same SOCKS path the TUN uses, so an SSH config
         // is verified exactly the way app traffic will flow.
@@ -573,8 +582,8 @@ class SkyVPNService : VpnService() {
 
         try {
             val connection = (URL(url).openConnection(proxy) as HttpURLConnection).apply {
-                connectTimeout = 3500
-                readTimeout = 3500
+                connectTimeout = if (slowDns) 15000 else 3500
+                readTimeout = if (slowDns) 15000 else 3500
                 instanceFollowRedirects = false
                 requestMethod = "GET"
                 setRequestProperty("User-Agent", "SkynetVPN/1.0")

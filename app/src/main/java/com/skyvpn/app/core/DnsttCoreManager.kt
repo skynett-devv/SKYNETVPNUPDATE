@@ -1,6 +1,8 @@
 package com.skyvpn.app.core
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.LinkProperties
 import kotlinx.coroutines.flow.MutableStateFlow
 import timber.log.Timber
 import java.io.File
@@ -35,9 +37,11 @@ object DnsttCoreManager {
 
     private var coreProcess: Process? = null
     private var binaryFile: File? = null
+    private var appContext: Context? = null
     private var lastError: String? = null
 
     fun initialize(context: Context) {
+        appContext = context.applicationContext
         binaryFile = findNativeExecutable(context, BinaryName)
         lastError = if (binaryFile == null) {
             "dnstt-client binary missing. Add jniLibs/<abi>/$BinaryName"
@@ -121,9 +125,30 @@ object DnsttCoreManager {
 
     fun getLastError(): String? = lastError
 
+    /**
+     * DNS auto (default SlowDNS): pakai resolver bawaan operator dari sistem
+     * Android, sama seperti HTTP Custom mode auto yang terbukti konek ke
+     * server SlowDNS ePro. DNS manual 8.8.8.8/1.1.1.1 sering diblokir
+     * operator sehingga query tunnel tidak pernah sampai server.
+     * Nilai "auto", "auto://", atau kosong berarti auto. IP eksplisit
+     * selain 8.8.8.8 tetap dihormati.
+     */
     private fun normalizeResolver(dnsRemote: String): String {
-        val resolver = dnsRemote.trim().ifBlank { "8.8.8.8" }
+        val raw = dnsRemote.trim().lowercase()
+        val isAuto = raw.isBlank() || raw == "auto" || raw == "auto://" || raw == "8.8.8.8"
+        val resolver = if (isAuto) systemDnsServer() ?: "8.8.8.8" else dnsRemote.trim()
         return if (resolver.contains(":")) resolver else "$resolver:53"
+    }
+
+    private fun systemDnsServer(): String? {
+        val context = appContext ?: return null
+        return runCatching {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val network = cm.activeNetwork ?: return null
+            val props: LinkProperties = cm.getLinkProperties(network) ?: return null
+            props.dnsServers.firstOrNull { it.hostAddress?.contains(":") == false }?.hostAddress
+                ?: props.dnsServers.firstOrNull()?.hostAddress
+        }.getOrNull()
     }
 
     private fun findNativeExecutable(context: Context, libraryName: String): File? {
