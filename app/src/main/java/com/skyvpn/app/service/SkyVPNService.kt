@@ -2,7 +2,10 @@ package com.skyvpn.app.service
 
 import android.app.Notification
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.TrafficStats
 import android.net.VpnService
 import android.os.Binder
@@ -65,6 +68,7 @@ class SkyVPNService : VpnService() {
     private var statsJob: Job? = null
     private var coreWatchJob: Job? = null
     private var autoPingJob: Job? = null
+    private var healthWatchJob: Job? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var currentConfigId: Long = -1
     private var statsBaseRx: Long = 0
@@ -415,6 +419,13 @@ class SkyVPNService : VpnService() {
         startForeground(SkyVPNApp.VPN_NOTIFICATION_ID, createNotification("Connected to ${config.name}"))
         if (settingsRepository.getAutoReconnect()) {
             reconnectManager.startMonitoring()
+            // Deteksi tunnel mati diam-diam (mis. NAT XL memutus jalur One
+            // Ring saat lama idle): core masih hidup dan status CONNECTED,
+            // jadi Auto Reconnect biasa tidak pernah terpicu dan pengguna
+            // harus mode pesawat. Health watch mengecek internet lewat
+            // tunnel berkala; gagal beberapa kali berturut-turut baru
+            // reconnect paksa membuat koneksi baru.
+            if (!config.hasSlowDns) startHealthWatch(localSocksPort)
         }
         reconnectManager.onConnectionEstablished()
         startStatsMonitoring()
@@ -509,6 +520,86 @@ class SkyVPNService : VpnService() {
     private fun stopCoreWatch() {
         coreWatchJob?.cancel()
         coreWatchJob = null
+    }
+
+    /**
+     * Cek internet lewat tunnel tiap 30 detik selama CONNECTED.
+     * Satu siklus gagal hanya dihitung bila dua URL cek sama-sama gagal,
+     * dan reconnect baru dipicu sesudah 3 siklus gagal berturut-turut
+     * (sekitar 90 detik), supaya jaringan lambat sesaat tidak memicu
+     * reconnect palsu. Probe berkala ini sekaligus menjaga jalur NAT
+     * operator tetap hidup saat idle. Hanya jalan bila Auto Reconnect
+     * menyala; dimatikan saat disconnect/cleanup.
+     */
+    private fun startHealthWatch(socksPort: Int) {
+        healthWatchJob?.cancel()
+        healthWatchJob = launchSafely("health-watch") {
+            var consecutiveFailures = 0
+            while (true) {
+                delay(HEALTH_CHECK_INTERVAL_MS)
+                if (_connectionState.value.status != ConnectionStatus.CONNECTED) break
+                if (!settingsRepository.getAutoReconnect()) break
+                // Tanpa jaringan fisik (mode pesawat / sinyal hilang total)
+                // probe pasti gagal dan reconnect tidak ada gunanya; jangan
+                // hitung sebagai tunnel mati.
+                if (!hasPhysicalNetwork()) {
+                    consecutiveFailures = 0
+                    continue
+                }
+                var result = checkUrlThroughLocalProxy(
+                    "https://connectivitycheck.gstatic.com/generate_204", socksPort
+                )
+                if (!result.isConnected &&
+                    _connectionState.value.status == ConnectionStatus.CONNECTED
+                ) {
+                    result = checkUrlThroughLocalProxy(
+                        "https://cp.cloudflare.com/generate_204", socksPort
+                    )
+                }
+                if (_connectionState.value.status != ConnectionStatus.CONNECTED) break
+                if (result.isConnected) {
+                    consecutiveFailures = 0
+                    publishState(_connectionState.value.copy(ping = result.latencyMs))
+                } else {
+                    consecutiveFailures++
+                    addLog(
+                        LogLevel.WARN, "HealthWatch",
+                        "Cek tunnel gagal $consecutiveFailures/$HEALTH_MAX_FAILURES: ${result.message}"
+                    )
+                    if (consecutiveFailures >= HEALTH_MAX_FAILURES) {
+                        addLog(
+                            LogLevel.ERROR, "HealthWatch",
+                            "Tunnel mati diam-diam terdeteksi, reconnect otomatis membuat koneksi baru"
+                        )
+                        reconnectManager.onConnectionLost()
+                        break
+                    }
+                }
+            }
+        }
+    }
+
+    private fun stopHealthWatch() {
+        healthWatchJob?.cancel()
+        healthWatchJob = null
+    }
+
+    /** Ada jaringan fisik (seluler/WiFi/ethernet) di luar tunnel VPN? */
+    private fun hasPhysicalNetwork(): Boolean {
+        return try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            cm.allNetworks.any { network ->
+                val caps = cm.getNetworkCapabilities(network)
+                caps != null &&
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))
+            }
+        } catch (e: Exception) {
+            // Bila cek jaringan gagal, anggap ada supaya health watch tetap jalan.
+            true
+        }
     }
 
     /** Auto ping berkala: hasil ping tampil di log selama terhubung. */
@@ -674,6 +765,7 @@ class SkyVPNService : VpnService() {
         stopStatsMonitoring()
         stopCoreWatch()
         stopAutoPing()
+        stopHealthWatch()
         reconnectManager.stopMonitoring()
         try {
             TUNManager.stop()
@@ -810,6 +902,8 @@ class SkyVPNService : VpnService() {
     }
 
     companion object {
+        private const val HEALTH_CHECK_INTERVAL_MS = 30_000L
+        private const val HEALTH_MAX_FAILURES = 3
         const val ACTION_CONNECT = "com.skyvpn.app.CONNECT"
         const val ACTION_DISCONNECT = "com.skyvpn.app.DISCONNECT"
         const val ACTION_RECONNECT = "com.skyvpn.app.RECONNECT"
