@@ -78,6 +78,10 @@ class AutoReconnectManager @Inject constructor(
                 return@launch
             }
 
+            if (_isReconnecting.value) {
+                addLog(LogLevel.WARN, "Reconnect", "Auto reconnect sudah berjalan, pemicu baru diabaikan")
+                return@launch
+            }
             maxRetry = settingsRepository.getMaxRetryCount()
             baseDelay = settingsRepository.getRetryDelay()
             currentDelay = baseDelay
@@ -109,14 +113,30 @@ class AutoReconnectManager @Inject constructor(
                 if (isNetworkAvailable()) {
                     addLog(LogLevel.INFO, "Reconnect", "Network available, reconnecting...")
                     triggerReconnect()
-                    delay(5000)
-
-                    val service = vpnServiceRef
-                    val state = service?.connectionState?.value
-                    if (state?.status == ConnectionStatus.CONNECTED) {
-                        onConnectionEstablished()
-                        addLog(LogLevel.INFO, "Reconnect", "Successfully reconnected!")
-                        return@launch
+                    // Tunggu percobaan ini benar-benar selesai. Internet-
+                    // check satu reconnect bisa ~30 detik saat tunnel
+                    // timeout; menunggu 5 detik saja membuat retry
+                    // berikutnya menimpa percobaan yang masih jalan
+                    // (tes HP 2026-12-28 21:29, attempt 3, tetap mati).
+                    var waitedMs = 0L
+                    while (waitedMs < 75000L && _isReconnecting.value) {
+                        delay(1000)
+                        waitedMs += 1000
+                        val status = vpnServiceRef?.connectionState?.value?.status
+                        if (status == ConnectionStatus.CONNECTED) {
+                            onConnectionEstablished()
+                            addLog(LogLevel.INFO, "Reconnect", "Successfully reconnected!")
+                            return@launch
+                        }
+                        if (status == ConnectionStatus.ERROR ||
+                            status == ConnectionStatus.DISCONNECTED
+                        ) {
+                            addLog(
+                                LogLevel.WARN, "Reconnect",
+                                "Reconnect attempt failed, retry berikutnya sesudah jeda"
+                            )
+                            break
+                        }
                     }
                 } else {
                     addLog(LogLevel.WARN, "Reconnect", "No network, waiting...")

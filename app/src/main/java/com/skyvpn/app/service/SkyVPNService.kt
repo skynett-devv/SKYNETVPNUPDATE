@@ -49,6 +49,7 @@ import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.URL
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 
 @AndroidEntryPoint
@@ -77,6 +78,7 @@ class SkyVPNService : VpnService() {
     private var lastTx: Long = 0
     private var isDestroyed = false
     private val disconnectMutex = Mutex()
+    private val reconnectInProgress = AtomicBoolean(false)
 
     private val _connectionState = MutableStateFlow(ConnectionState())
     val connectionState: StateFlow<ConnectionState> = _connectionState
@@ -455,8 +457,21 @@ class SkyVPNService : VpnService() {
     }
 
     private suspend fun reconnect() {
-        if (currentConfigId > 0) {
+        if (currentConfigId <= 0) return
+        // Satu reconnect saja pada satu waktu. Tes HP 2026-12-28 21:29:
+        // loop retry lama memicu reconnect baru tiap ~6 detik padahal
+        // internet-check reconnect sebelumnya butuh ~30 detik, jadi
+        // percobaan saling menimpa (attempt 3) dan tunnel tidak pernah
+        // selesai dibangun; pengguna tetap harus mode pesawat.
+        if (!reconnectInProgress.compareAndSet(false, true)) {
+            addLog(LogLevel.WARN, "Service", "Reconnect masih berjalan, pemicu baru diabaikan")
+            return
+        }
+        try {
             cleanupVpnResources()
+            // Jeda supaya socket/jalur lama benar-benar tertutup sebelum
+            // koneksi baru dibuat ke host yang sama.
+            delay(2500)
 
             val reconnectState = _connectionState.value.copy(
                 status = ConnectionStatus.RECONNECTING,
@@ -466,6 +481,8 @@ class SkyVPNService : VpnService() {
             addLog(LogLevel.WARN, "Service", "Reconnecting (attempt ${reconnectState.reconnectCount})...")
 
             connect(currentConfigId)
+        } finally {
+            reconnectInProgress.set(false)
         }
     }
 
