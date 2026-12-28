@@ -421,13 +421,13 @@ class SkyVPNService : VpnService() {
         startForeground(SkyVPNApp.VPN_NOTIFICATION_ID, createNotification("Connected to ${config.name}"))
         if (settingsRepository.getAutoReconnect()) {
             reconnectManager.startMonitoring()
-            // Deteksi tunnel mati diam-diam (mis. NAT XL memutus jalur One
-            // Ring saat lama idle): core masih hidup dan status CONNECTED,
-            // jadi Auto Reconnect biasa tidak pernah terpicu dan pengguna
-            // harus mode pesawat. Health watch mengecek internet lewat
-            // tunnel berkala; gagal beberapa kali berturut-turut baru
-            // reconnect paksa membuat koneksi baru.
-            if (!config.hasSlowDns) startHealthWatch(localSocksPort)
+            // 1.0.16: probe aktif HealthWatch (1.0.13-1.0.15) dimatikan.
+            // Ia membuka koneksi cek baru tiap 20 detik di atas AutoPing
+            // pengguna tiap 10 detik; tes HP One Ring XL justru makin
+            // sering mati dan tetap harus mode pesawat, sedangkan versi
+            // sebelum HealthWatch aman. Kembali seperti <=1.0.12: tidak
+            // ada probe tambahan. Deteksi pasif memakai hasil AutoPing
+            // yang memang dinyalakan pengguna (lihat startAutoPing).
         }
         reconnectManager.onConnectionEstablished()
         startStatsMonitoring()
@@ -539,99 +539,6 @@ class SkyVPNService : VpnService() {
         coreWatchJob = null
     }
 
-    /**
-     * Cek internet lewat tunnel tiap 20 detik selama CONNECTED.
-     * Satu siklus gagal hanya dihitung bila dua URL cek sama-sama gagal.
-     * Reconnect dipicu bila 2 siklus gagal berturut-turut ATAU 3 gagal
-     * dalam 5 siklus terakhir: tunnel setengah mati yang probe-nya
-     * sesekali lolos tidak lagi mereset hitungan seperti versi 1.0.13
-     * (bukti tes HP 2026-12-28: gagal 1/3, 2/3, reset, 1/3, 2/3,
-     * tidak pernah reconnect). Probe yang lolos tapi sangat lambat
-     * (>= 3 detik) dihitung gagal, karena internet pengguna praktis
-     * mati pada ping sebesar itu. Probe berkala ini sekaligus menjaga
-     * jalur NAT operator tetap hidup saat idle. Hanya jalan bila Auto
-     * Reconnect menyala; dimatikan saat disconnect/cleanup.
-     */
-    private fun startHealthWatch(socksPort: Int) {
-        healthWatchJob?.cancel()
-        healthWatchJob = launchSafely("health-watch") {
-            var consecutiveFailures = 0
-            // Riwayat 5 siklus terakhir (true = gagal). Satu keberhasilan
-            // tidak menghapus riwayat gagal sebelumnya.
-            val recentResults = ArrayDeque<Boolean>()
-            while (true) {
-                delay(HEALTH_CHECK_INTERVAL_MS)
-                if (_connectionState.value.status != ConnectionStatus.CONNECTED) break
-                if (!settingsRepository.getAutoReconnect()) break
-                // Tanpa jaringan fisik (mode pesawat / sinyal hilang total)
-                // probe pasti gagal dan reconnect tidak ada gunanya; jangan
-                // hitung sebagai tunnel mati, dan mulai bersih sesudah
-                // jaringan fisik kembali.
-                if (!hasPhysicalNetwork()) {
-                    consecutiveFailures = 0
-                    recentResults.clear()
-                    continue
-                }
-                var result = checkUrlThroughLocalProxy(
-                    "https://connectivitycheck.gstatic.com/generate_204", socksPort,
-                    timeoutMs = HEALTH_PROBE_TIMEOUT_MS
-                )
-                if (!result.isConnected &&
-                    _connectionState.value.status == ConnectionStatus.CONNECTED
-                ) {
-                    result = checkUrlThroughLocalProxy(
-                        "https://cp.cloudflare.com/generate_204", socksPort,
-                        timeoutMs = HEALTH_PROBE_TIMEOUT_MS
-                    )
-                }
-                if (_connectionState.value.status != ConnectionStatus.CONNECTED) break
-                val tooSlow = result.isConnected &&
-                    result.latencyMs >= HEALTH_SLOW_LATENCY_MS
-                val failed = !result.isConnected || tooSlow
-                recentResults.addLast(failed)
-                while (recentResults.size > HEALTH_WINDOW_SIZE) {
-                    recentResults.removeFirst()
-                }
-                val failuresInWindow = recentResults.count { it }
-                if (!failed) {
-                    if (consecutiveFailures > 0) {
-                        addLog(
-                            LogLevel.INFO, "HealthWatch",
-                            "Cek tunnel lolos lagi (${result.latencyMs} ms), " +
-                                "riwayat gagal $failuresInWindow/${recentResults.size} siklus terakhir tetap dihitung"
-                        )
-                    }
-                    consecutiveFailures = 0
-                    publishState(_connectionState.value.copy(ping = result.latencyMs))
-                } else {
-                    consecutiveFailures++
-                    val reason = if (tooSlow) {
-                        "ping terlalu tinggi ${result.latencyMs} ms"
-                    } else {
-                        result.message
-                    }
-                    addLog(
-                        LogLevel.WARN, "HealthWatch",
-                        "Cek tunnel gagal (berturut $consecutiveFailures, " +
-                            "$failuresInWindow gagal dari ${recentResults.size} siklus terakhir): $reason"
-                    )
-                    if (consecutiveFailures >= HEALTH_MAX_CONSECUTIVE_FAILURES ||
-                        failuresInWindow >= HEALTH_MAX_FAILURES_IN_WINDOW
-                    ) {
-                        addLog(
-                            LogLevel.ERROR, "HealthWatch",
-                            "Tunnel mati/setengah mati terdeteksi " +
-                                "(berturut $consecutiveFailures, $failuresInWindow gagal dari " +
-                                "${recentResults.size} siklus terakhir), reconnect otomatis membuat koneksi baru"
-                        )
-                        reconnectManager.onConnectionLost()
-                        break
-                    }
-                }
-            }
-        }
-    }
-
     private fun stopHealthWatch() {
         healthWatchJob?.cancel()
         healthWatchJob = null
@@ -655,10 +562,19 @@ class SkyVPNService : VpnService() {
         }
     }
 
-    /** Auto ping berkala: hasil ping tampil di log selama terhubung. */
+    /**
+     * Auto ping berkala seperti <=1.0.12: satu-satunya probe berkala,
+     * hanya bila pengguna menyalakannya. Hasilnya sekaligus deteksi
+     * pasif tunnel mati: reconnect hanya sesudah gagal total
+     * berturut-turut lama (6 kali, sekitar 1-2 menit) DAN tidak ada
+     * traffic pengguna yang mengalir. Ping tinggi sesaat tidak dihitung
+     * gagal. Tanpa AutoPing tidak ada probe sama sekali, persis
+     * perilaku aman sebelum HealthWatch.
+     */
     private fun startAutoPing(socksPort: Int) {
         autoPingJob?.cancel()
         autoPingJob = launchSafely("auto-ping") {
+            var consecutiveFailures = 0
             while (true) {
                 delay(10000)
                 if (_connectionState.value.status != ConnectionStatus.CONNECTED) break
@@ -667,10 +583,31 @@ class SkyVPNService : VpnService() {
                 )
                 if (_connectionState.value.status != ConnectionStatus.CONNECTED) break
                 if (result.isConnected) {
+                    consecutiveFailures = 0
                     publishState(_connectionState.value.copy(ping = result.latencyMs))
                     addLog(LogLevel.INFO, "AutoPing", "Ping: ${result.latencyMs} ms")
                 } else {
+                    val state = _connectionState.value
+                    val userTrafficFlowing =
+                        state.downloadSpeed + state.uploadSpeed > 2048
+                    if (userTrafficFlowing || !hasPhysicalNetwork()) {
+                        consecutiveFailures = 0
+                    } else {
+                        consecutiveFailures++
+                    }
                     addLog(LogLevel.WARN, "AutoPing", "Ping timeout / gagal: ${result.message}")
+                    if (consecutiveFailures >= PASSIVE_MAX_CONSECUTIVE_FAILURES &&
+                        settingsRepository.getAutoReconnect()
+                    ) {
+                        addLog(
+                            LogLevel.ERROR, "HealthWatch",
+                            "Tunnel mati berkepanjangan terdeteksi pasif dari AutoPing " +
+                                "($consecutiveFailures gagal berturut-turut, tanpa traffic), " +
+                                "reconnect otomatis membuat koneksi baru"
+                        )
+                        reconnectManager.onConnectionLost()
+                        break
+                    }
                 }
             }
         }
@@ -956,12 +893,7 @@ class SkyVPNService : VpnService() {
     }
 
     companion object {
-        private const val HEALTH_CHECK_INTERVAL_MS = 20_000L
-        private const val HEALTH_PROBE_TIMEOUT_MS = 2_500
-        private const val HEALTH_SLOW_LATENCY_MS = 3_000L
-        private const val HEALTH_MAX_CONSECUTIVE_FAILURES = 2
-        private const val HEALTH_WINDOW_SIZE = 5
-        private const val HEALTH_MAX_FAILURES_IN_WINDOW = 3
+        private const val PASSIVE_MAX_CONSECUTIVE_FAILURES = 6
         const val ACTION_CONNECT = "com.skyvpn.app.CONNECT"
         const val ACTION_DISCONNECT = "com.skyvpn.app.DISCONNECT"
         const val ACTION_RECONNECT = "com.skyvpn.app.RECONNECT"
