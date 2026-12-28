@@ -21,8 +21,8 @@ android {
         applicationId = "com.skyvpn.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = System.getenv("APP_VERSION_CODE")?.toIntOrNull() ?: 14
-        versionName = System.getenv("APP_VERSION_NAME") ?: System.getenv("APP_VERSION") ?: "1.0.13"
+        versionCode = System.getenv("APP_VERSION_CODE")?.toIntOrNull() ?: 15
+        versionName = System.getenv("APP_VERSION_NAME") ?: System.getenv("APP_VERSION") ?: "1.0.14"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
