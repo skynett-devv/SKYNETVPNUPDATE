@@ -32,6 +32,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -353,27 +354,9 @@ private fun CustomDnsDialog(
     }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Tetapkan DNS")
-                Row {
-                    OutlinedButton(onClick = {
-                        enabled = false; preset = "google"; dns1 = "8.8.8.8"; dns2 = "8.8.4.4"
-                    }) { Text("Atur Ulang") }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Button(
-                        enabled = !enabled || (dns1Ok && dns2Ok),
-                        onClick = { onSave(enabled, preset, dns1.trim(), dns2.trim()) }
-                    ) { Text("Simpan") }
-                }
-            }
-        },
+        title = { Text("Tetapkan DNS", maxLines = 1) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -381,6 +364,15 @@ private fun CustomDnsDialog(
                 ) {
                     Text("Aktifkan DNS Kustom", style = MaterialTheme.typography.bodyLarge)
                     Switch(checked = enabled, onCheckedChange = { enabled = it })
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(onClick = {
+                        enabled = false; preset = "google"; dns1 = "8.8.8.8"; dns2 = "8.8.4.4"
+                    }) { Text("Atur Ulang", maxLines = 1, softWrap = false) }
                 }
                 Box {
                     Row(
@@ -436,7 +428,16 @@ private fun CustomDnsDialog(
                 )
             }
         },
-        confirmButton = {},
-        dismissButton = {}
+        confirmButton = {
+            Button(
+                enabled = !enabled || (dns1Ok && dns2Ok),
+                onClick = { onSave(enabled, preset, dns1.trim(), dns2.trim()) }
+            ) { Text("Simpan", maxLines = 1, softWrap = false) }
+        },
+        dismissButton = {
+            OutlinedButton(onClick = onDismiss) {
+                Text("Batal", maxLines = 1, softWrap = false)
+            }
+        }
     )
 }
