@@ -288,6 +288,19 @@ class SkyVPNService : VpnService() {
             }
         }
 
+        // DNS kustom: dipakai TUN (addDnsServer) dan DNS Xray (dnsRemote).
+        fun validIp(v: String): Boolean {
+            val parts = v.trim().split(".")
+            return parts.size == 4 && parts.all { it.toIntOrNull() in 0..255 && it.isNotEmpty() }
+        }
+        val customDns1 = settings.customDns1.trim()
+        val customDns2 = settings.customDns2.trim()
+        val useCustomDns = settings.customDnsEnabled && validIp(customDns1)
+        if (useCustomDns) {
+            effectiveConfig = effectiveConfig.copy(dnsRemote = customDns1)
+            addLog(LogLevel.INFO, "DNS", "DNS kustom aktif: $customDns1" + if (validIp(customDns2)) ", $customDns2" else "")
+        }
+
         val xrayConfig = if (isSsh) {
             ""
         } else {
@@ -298,7 +311,10 @@ class SkyVPNService : VpnService() {
         val builder = Builder()
             .setSession("SkynetVPN")
             .setMtu(settings.mtu)
-            .addDnsServer(config.dnsRemote)
+            .addDnsServer(effectiveConfig.dnsRemote.ifBlank { "8.8.8.8" })
+        if (useCustomDns && validIp(customDns2) && customDns2 != customDns1) {
+            builder.addDnsServer(customDns2)
+        }
 
         if (settings.enableIPv4) {
             builder.addAddress("10.10.10.1", 30)

@@ -87,6 +87,12 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    fun updateCustomDns(enabled: Boolean, preset: String, dns1: String, dns2: String) {
+        viewModelScope.launch {
+            settingsRepository.setCustomDns(enabled, preset, dns1, dns2)
+        }
+    }
+
     fun updateEnableIPv4(enabled: Boolean) {
         viewModelScope.launch {
             settingsRepository.setEnableIPv4(enabled)

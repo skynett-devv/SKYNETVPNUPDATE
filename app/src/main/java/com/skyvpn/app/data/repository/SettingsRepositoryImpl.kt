@@ -25,6 +25,10 @@ class SettingsRepositoryImpl @Inject constructor(
         val RETRY_DELAY = longPreferencesKey("retry_delay")
         val MAX_RETRY_COUNT = intPreferencesKey("max_retry_count")
         val DNS_MODE = stringPreferencesKey("dns_mode")
+        val CUSTOM_DNS_ENABLED = booleanPreferencesKey("custom_dns_enabled")
+        val CUSTOM_DNS_PRESET = stringPreferencesKey("custom_dns_preset")
+        val CUSTOM_DNS1 = stringPreferencesKey("custom_dns1")
+        val CUSTOM_DNS2 = stringPreferencesKey("custom_dns2")
         val ENABLE_IPV4 = booleanPreferencesKey("enable_ipv4")
         val ENABLE_IPV6 = booleanPreferencesKey("enable_ipv6")
         val MTU = intPreferencesKey("mtu")
@@ -48,6 +52,10 @@ class SettingsRepositoryImpl @Inject constructor(
             retryDelay = prefs[Keys.RETRY_DELAY] ?: 1000L,
             maxRetryCount = prefs[Keys.MAX_RETRY_COUNT] ?: 10,
             dnsMode = prefs[Keys.DNS_MODE] ?: "remote",
+            customDnsEnabled = prefs[Keys.CUSTOM_DNS_ENABLED] ?: false,
+            customDnsPreset = prefs[Keys.CUSTOM_DNS_PRESET] ?: "google",
+            customDns1 = prefs[Keys.CUSTOM_DNS1] ?: "8.8.8.8",
+            customDns2 = prefs[Keys.CUSTOM_DNS2] ?: "8.8.4.4",
             enableIPv4 = prefs[Keys.ENABLE_IPV4] ?: true,
             enableIPv6 = prefs[Keys.ENABLE_IPV6] ?: false,
             mtu = prefs[Keys.MTU] ?: 1500,
@@ -74,6 +82,10 @@ class SettingsRepositoryImpl @Inject constructor(
             prefs[Keys.RETRY_DELAY] = settings.retryDelay
             prefs[Keys.MAX_RETRY_COUNT] = settings.maxRetryCount
             prefs[Keys.DNS_MODE] = settings.dnsMode
+            prefs[Keys.CUSTOM_DNS_ENABLED] = settings.customDnsEnabled
+            prefs[Keys.CUSTOM_DNS_PRESET] = settings.customDnsPreset
+            prefs[Keys.CUSTOM_DNS1] = settings.customDns1
+            prefs[Keys.CUSTOM_DNS2] = settings.customDns2
             prefs[Keys.ENABLE_IPV4] = settings.enableIPv4
             prefs[Keys.ENABLE_IPV6] = settings.enableIPv6
             prefs[Keys.MTU] = settings.mtu
@@ -175,6 +187,15 @@ class SettingsRepositoryImpl @Inject constructor(
 
     override suspend fun setDNSMode(mode: String) {
         dataStore.edit { it[Keys.DNS_MODE] = mode }
+    }
+
+    override suspend fun setCustomDns(enabled: Boolean, preset: String, dns1: String, dns2: String) {
+        dataStore.edit {
+            it[Keys.CUSTOM_DNS_ENABLED] = enabled
+            it[Keys.CUSTOM_DNS_PRESET] = preset
+            it[Keys.CUSTOM_DNS1] = dns1
+            it[Keys.CUSTOM_DNS2] = dns2
+        }
     }
 
     override suspend fun setEnableIPv4(enabled: Boolean) {

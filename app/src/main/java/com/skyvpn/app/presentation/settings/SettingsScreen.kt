@@ -1,6 +1,8 @@
 package com.skyvpn.app.presentation.settings
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -13,6 +15,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -21,6 +25,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -29,6 +37,9 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -41,6 +52,7 @@ fun SettingsScreen(
     onNavigateBack: () -> Unit
 ) {
     val settings by viewModel.settings.collectAsState()
+    var showDnsDialog by remember { mutableStateOf(false) }
 
     Scaffold(
         topBar = {
@@ -118,6 +130,26 @@ fun SettingsScreen(
             }
 
             SettingsSection("Network") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showDnsDialog = true }
+                        .padding(horizontal = 12.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(text = "DNS Kustom", style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            text = if (settings.customDnsEnabled)
+                                "Aktif: ${settings.customDns1}" +
+                                    if (settings.customDns2.isNotBlank()) ", ${settings.customDns2}" else ""
+                            else "Mati, pakai DNS bawaan config",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                        )
+                    }
+                    Text(text = "›", style = MaterialTheme.typography.titleLarge)
+                }
                 SettingsSwitch(
                     title = "IPv4",
                     subtitle = "Enable IPv4 tunnel address and routes",
@@ -187,7 +219,21 @@ fun SettingsScreen(
             }
         }
     }
+    if (showDnsDialog) {
+        CustomDnsDialog(
+            initialEnabled = settings.customDnsEnabled,
+            initialPreset = settings.customDnsPreset,
+            initialDns1 = settings.customDns1,
+            initialDns2 = settings.customDns2,
+            onDismiss = { showDnsDialog = false },
+            onSave = { enabled, preset, dns1, dns2 ->
+                viewModel.updateCustomDns(enabled, preset, dns1, dns2)
+                showDnsDialog = false
+            }
+        )
+    }
 }
+
 
 @Composable
 private fun SettingsSection(title: String, content: @Composable () -> Unit) {
@@ -272,4 +318,125 @@ private fun SettingsSlider(
             modifier = Modifier.fillMaxWidth()
         )
     }
+}
+
+
+@Composable
+private fun CustomDnsDialog(
+    initialEnabled: Boolean,
+    initialPreset: String,
+    initialDns1: String,
+    initialDns2: String,
+    onDismiss: () -> Unit,
+    onSave: (Boolean, String, String, String) -> Unit
+) {
+    var enabled by remember { mutableStateOf(initialEnabled) }
+    var preset by remember { mutableStateOf(initialPreset) }
+    var dns1 by remember { mutableStateOf(initialDns1) }
+    var dns2 by remember { mutableStateOf(initialDns2) }
+    var menuOpen by remember { mutableStateOf(false) }
+    fun validIp(v: String): Boolean {
+        val parts = v.trim().split(".")
+        return parts.size == 4 && parts.all { it.isNotEmpty() && it.toIntOrNull() in 0..255 }
+    }
+    val dns1Ok = validIp(dns1)
+    val dns2Ok = dns2.isBlank() || validIp(dns2)
+    val presetLabel = when (preset) {
+        "cloudflare" -> "Cloudflare DNS"
+        "custom" -> "Kustom"
+        else -> "Google Public DNS"
+    }
+    val presetDesc = when (preset) {
+        "cloudflare" -> "DNS cepat dan privat dari Cloudflare"
+        "custom" -> "Isi alamat DNS sendiri"
+        else -> "DNS publik global yang andal"
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Tetapkan DNS")
+                Row {
+                    OutlinedButton(onClick = {
+                        enabled = false; preset = "google"; dns1 = "8.8.8.8"; dns2 = "8.8.4.4"
+                    }) { Text("Atur Ulang") }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Button(
+                        enabled = !enabled || (dns1Ok && dns2Ok),
+                        onClick = { onSave(enabled, preset, dns1.trim(), dns2.trim()) }
+                    ) { Text("Simpan") }
+                }
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Aktifkan DNS Kustom", style = MaterialTheme.typography.bodyLarge)
+                    Switch(checked = enabled, onCheckedChange = { enabled = it })
+                }
+                Box {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = enabled) { menuOpen = true }
+                            .padding(vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(presetLabel, style = MaterialTheme.typography.bodyLarge)
+                        Text("▾", style = MaterialTheme.typography.titleLarge)
+                    }
+                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        DropdownMenuItem(
+                            text = { Text("Google Public DNS") },
+                            onClick = { preset = "google"; dns1 = "8.8.8.8"; dns2 = "8.8.4.4"; menuOpen = false }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Cloudflare DNS") },
+                            onClick = { preset = "cloudflare"; dns1 = "1.1.1.1"; dns2 = "1.0.0.1"; menuOpen = false }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Kustom") },
+                            onClick = { preset = "custom"; menuOpen = false }
+                        )
+                    }
+                }
+                Text(
+                    presetDesc,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                )
+                OutlinedTextField(
+                    value = dns1,
+                    onValueChange = { dns1 = it; preset = "custom" },
+                    label = { Text("DNS 1") },
+                    singleLine = true,
+                    enabled = enabled,
+                    isError = enabled && !dns1Ok,
+                    supportingText = if (enabled && !dns1Ok) ({ Text("Alamat IP tidak valid") }) else null,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = dns2,
+                    onValueChange = { dns2 = it; preset = "custom" },
+                    label = { Text("DNS 2 (opsional)") },
+                    singleLine = true,
+                    enabled = enabled,
+                    isError = enabled && !dns2Ok,
+                    supportingText = if (enabled && !dns2Ok) ({ Text("Alamat IP tidak valid") }) else null,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {},
+        dismissButton = {}
+    )
 }

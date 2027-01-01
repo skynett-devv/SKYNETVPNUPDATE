@@ -30,6 +30,7 @@ interface SettingsRepository {
     suspend fun setMTU(mtu: Int)
     suspend fun getDNSMode(): String
     suspend fun setDNSMode(mode: String)
+    suspend fun setCustomDns(enabled: Boolean, preset: String, dns1: String, dns2: String)
     suspend fun setEnableIPv4(enabled: Boolean)
     suspend fun setEnableIPv6(enabled: Boolean)
     suspend fun setEnableUDP(enabled: Boolean)
