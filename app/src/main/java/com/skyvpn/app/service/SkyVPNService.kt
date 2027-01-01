@@ -297,7 +297,7 @@ class SkyVPNService : VpnService() {
         val customDns2 = settings.customDns2.trim()
         val useCustomDns = settings.customDnsEnabled && validIp(customDns1)
         if (useCustomDns) {
-            effectiveConfig = effectiveConfig.copy(dnsRemote = customDns1)
+            effectiveConfig = effectiveConfig.copy(dnsRemote = customDns1, dnsRemote2 = if (validIp(customDns2)) customDns2 else "")
             addLog(LogLevel.INFO, "DNS", "DNS kustom aktif: $customDns1" + if (validIp(customDns2)) ", $customDns2" else "")
         }
 

@@ -44,16 +44,28 @@ object XrayCoreManager {
             }
         """.trimIndent()
 
+        // DNS pilihan pengguna saja, tanpa cadangan 1.1.1.1 yang membuat
+        // dnsleaktest tetap membaca Cloudflare walau DNS kustom Google aktif.
+        val dnsServers = listOf(config.dnsRemote.ifBlank { "8.8.8.8" }, config.dnsRemote2)
+            .map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        val dnsServersJson = dnsServers.joinToString(", ") { "\"" + jsonEscape(it) + "\"" }
         val dns = """
             "dns": {
-                "servers": ["${jsonEscape(config.dnsRemote.ifEmpty { "8.8.8.8" })}", "1.1.1.1"]
+                "servers": [$dnsServersJson],
+                "queryStrategy": "UseIPv4"
             }
         """.trimIndent()
 
         val routing = """
             "routing": {
                 "domainStrategy": "IPIfNonMatch",
-                "rules": []
+                "rules": [
+                    {
+                        "type": "field",
+                        "port": 53,
+                        "outboundTag": "dns-out"
+                    }
+                ]
             }
         """.trimIndent()
 
@@ -87,6 +99,11 @@ object XrayCoreManager {
                 ],
                 "outbounds": [
                     $outbound,
+                    {
+                        "protocol": "dns",
+                        "tag": "dns-out",
+                        "settings": {}
+                    },
                     {
                         "protocol": "freedom",
                         "tag": "direct",

@@ -48,6 +48,7 @@ data class VPNConfig(
     val expireDate: Long = 0,
     val watermark: String = "",
     val dnsRemote: String = "8.8.8.8",
+    val dnsRemote2: String = "",
     val slowdnsNs: String = "",
     val slowdnsKey: String = "",
     val isPinned: Boolean = false,
